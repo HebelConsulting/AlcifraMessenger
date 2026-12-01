@@ -102,8 +102,15 @@ public static class EnvelopeOpener
 
     private static OpenedEnvelope OpenKeyAgreement(byte[] envelope, int index, RecipientInfo recipient, IEnvelopeKey key)
     {
-        using var publicKey = key.Certificate.GetECDiffieHellmanPublicKey() ?? throw new EnvelopeException("the key's certificate is not an elliptic-curve certificate");
-        var size = publicKey.KeySize;
+        // An X25519 reader (RFC 8418, core #1905) has no platform ECDH type to ask for its size — its scheme label
+        // comes from the certificate's algorithm; every other curve reports its size as before.
+        var isX25519 = key.Certificate.PublicKey.Oid.Value == KeyAgreement.X25519CertificateOid;
+        var scheme = "EC key agreement (X25519)";
+        if (!isX25519)
+        {
+            using var publicKey = key.Certificate.GetECDiffieHellmanPublicKey() ?? throw new EnvelopeException("the key's certificate is not an elliptic-curve certificate");
+            scheme = $"EC key agreement (P-{publicKey.KeySize})";
+        }
 
         var contentKey = KeyAgreement.ContentKey(envelope, index, recipient.EncryptedKey, key.Agree);
         var (cipherOid, iv) = KeyAgreement.ReadContentCipher(envelope);
@@ -115,7 +122,7 @@ public static class EnvelopeOpener
         using var aes = Aes.Create();
         aes.Key = contentKey;
         var encrypted = EncryptedContent(envelope);
-        return new OpenedEnvelope(aes.DecryptCbc(encrypted, iv), $"EC key agreement (P-{size})", key.Certificate.Subject);
+        return new OpenedEnvelope(aes.DecryptCbc(encrypted, iv), scheme, key.Certificate.Subject);
     }
 
     /// <summary>The encrypted content octets, read raw (the platform hides them until it decrypts).</summary>

@@ -24,6 +24,12 @@ public static class KeyAgreement
         ["1.3.132.1.11.3"] = HashAlgorithmName.SHA512,
     };
 
+    /// <summary>The X25519 subject-public-key algorithm (RFC 8410): a reader whose certificate carries one.</summary>
+    public const string X25519CertificateOid = "1.3.101.110";
+
+    /// <summary><c>dhSinglePass-stdDH-hkdf-sha256-scheme</c> (RFC 8418 §7): HKDF-SHA256 instead of X9.63 (core #1905).</summary>
+    private const string HkdfSha256SchemeOid = "1.2.840.113549.1.9.16.3.19";
+
     private static readonly Dictionary<string, int> KeyWraps = new(StringComparer.Ordinal)
     {
         ["2.16.840.1.101.3.4.1.5"] = 16,
@@ -37,9 +43,34 @@ public static class KeyAgreement
     public static byte[] ContentKey(byte[] cms, int recipientIndex, byte[] encryptedKey, Func<byte[], byte[]> agree)
     {
         var (point, ukm, kdfOid, wrapOid) = ReadKeyAgreement(cms, recipientIndex);
-        var hash = KdfSchemes.TryGetValue(kdfOid, out var h) ? h : throw new EnvelopeException($"the key derivation {kdfOid} is not supported");
         var kekLength = KeyWraps.TryGetValue(wrapOid, out var n) ? n : throw new EnvelopeException($"the key wrap {wrapOid} is not supported");
 
+        // RFC 8418 (core #1905): the originator's X25519 key travels as an OCTET STRING inside the BIT STRING, and the
+        // KDF is HKDF-SHA256 rather than X9.63. Everything else — the shared info, the wrap, the integrity check —
+        // is the same machinery as the NIST curves.
+        if (kdfOid == HkdfSha256SchemeOid)
+        {
+            var rawPoint = RawOctetString(point);
+            var xShared = agree(rawPoint);
+            if (xShared.All(static b => b == 0))
+            {
+                // RFC 7748 §6: the all-zero shared secret MUST be rejected (a low-order originator key).
+                throw new EnvelopeException("the X25519 agreement produced the all-zero shared secret; the originator key is not usable");
+            }
+
+            foreach (var nullParameters in new[] { false, true })
+            {
+                var kek = HkdfSha256(xShared, ukm, SharedInfo(wrapOid, ukm, kekLength * 8, nullParameters), kekLength);
+                if (Unwrap(kek, encryptedKey) is { } xContentKey)
+                {
+                    return xContentKey;
+                }
+            }
+
+            throw new EnvelopeException("the content key did not unwrap: this key is not the one the envelope was made for");
+        }
+
+        var hash = KdfSchemes.TryGetValue(kdfOid, out var h) ? h : throw new EnvelopeException($"the key derivation {kdfOid} is not supported");
         var shared = agree(point);
         foreach (var nullParameters in new[] { false, true })
         {
@@ -51,6 +82,45 @@ public static class KeyAgreement
         }
 
         throw new EnvelopeException("the content key did not unwrap: this key is not the one the envelope was made for");
+    }
+
+    /// <summary>The OCTET STRING inside the originator key's BIT STRING (RFC 8418 §3.2): the raw X25519 public key.</summary>
+    private static byte[] RawOctetString(byte[] bitStringContent)
+    {
+        try
+        {
+            return new AsnReader(bitStringContent, AsnEncodingRules.DER).ReadOctetString();
+        }
+        catch (AsnContentException e)
+        {
+            throw new EnvelopeException("its X25519 originator key is not an OCTET STRING", e);
+        }
+    }
+
+    /// <summary>
+    /// RFC 8418 §2.2: KEK = HKDF-SHA256(salt = the ukm when present else none, IKM = K, info = the shared info).
+    /// Hand-rolled over the platform's HMAC like the X9.63 KDF beside it (this library carries no crypto framework);
+    /// RFC 5869's test vectors are in the suite.
+    /// </summary>
+    internal static byte[] HkdfSha256(byte[] ikm, byte[]? salt, byte[] info, int length)
+    {
+        // HKDF-Extract. An absent salt is HashLen zero bytes; HMAC pads a shorter key with zeros either way, so the
+        // empty key is the RFC's "not provided" salt.
+        using var extract = new HMACSHA256(salt is { Length: > 0 } ? salt : []);
+        var prk = extract.ComputeHash(ikm);
+
+        // HKDF-Expand: T(i) = HMAC-SHA256(PRK, T(i-1) || info || i), concatenated to length.
+        using var expand = new HMACSHA256(prk);
+        var derived = new List<byte>(length);
+        byte[] previous = [];
+        for (var counter = 1; derived.Count < length; counter++)
+        {
+            var block = expand.ComputeHash([.. previous, .. info, (byte)counter]);
+            derived.AddRange(block);
+            previous = block;
+        }
+
+        return [.. derived.Take(length)];
     }
 
     /// <summary>X9.63 KDF: Hash(Z || counter (big-endian) || SharedInfo), concatenated to length.</summary>
