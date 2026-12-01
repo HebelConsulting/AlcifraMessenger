@@ -2,7 +2,7 @@ using System.Security.Cryptography.X509Certificates;
 
 namespace Alcifra.Keys.Piv;
 
-/// <summary>The PIV key algorithms this app can use for decryption, by their PIV algorithm identifier.</summary>
+/// <summary>The PIV key algorithms this app can use for decryption and key agreement, by their PIV algorithm identifier.</summary>
 public enum PivAlgorithm : byte
 {
     /// <summary>RSA with a 1024-bit key.</summary>
@@ -17,6 +17,8 @@ public enum PivAlgorithm : byte
     EccP256 = 0x11,
     /// <summary>Elliptic curve P-384.</summary>
     EccP384 = 0x14,
+    /// <summary>X25519, key agreement only (RFC 7748; the key's firmware must support it, 5.7 or later).</summary>
+    X25519 = 0xE1,
 }
 
 /// <summary>
@@ -155,7 +157,10 @@ public sealed class PivSession(IApduTransport transport)
     public byte[] RsaDecipher(PivAlgorithm algorithm, byte[] ciphertext) =>
         GeneralAuthenticate(algorithm, 0x81, ciphertext, "decrypting");
 
-    /// <summary>The ECDH shared secret (the X coordinate) with an uncompressed peer point <c>04||X||Y</c>.</summary>
+    /// <summary>
+    /// The ECDH shared secret with a peer public key: the uncompressed point <c>04||X||Y</c> for a NIST curve, the raw
+    /// 32 octets for X25519 — which has no point encoding, and is the form RFC 8418's originator key carries.
+    /// </summary>
     public byte[] EcdhSharedSecret(PivAlgorithm algorithm, byte[] peerPoint) =>
         GeneralAuthenticate(algorithm, 0x85, peerPoint, "agreeing a key");
 
