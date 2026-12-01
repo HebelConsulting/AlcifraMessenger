@@ -34,6 +34,13 @@ public sealed class PivEnvelopeKey : IEnvelopeKey, IDisposable
     /// <inheritdoc/>
     public byte[] Agree(byte[] originatorPoint)
     {
+        // An X25519 key (RFC 8418, core #1905) has no platform ECDH type to ask for its size, and its "point" is the
+        // originator's raw 32 octets — the certificate names the algorithm, and the card does the same agreement.
+        if (Certificate.PublicKey.Oid.Value == KeyAgreement.X25519CertificateOid)
+        {
+            return _session.EcdhSharedSecret(PivAlgorithm.X25519, originatorPoint);
+        }
+
         using var publicKey = Certificate.GetECDiffieHellmanPublicKey()
             ?? throw new EnvelopeException("the key's certificate is not an elliptic-curve certificate");
         var algorithm = publicKey.KeySize switch

@@ -98,18 +98,47 @@ public sealed class X25519RecipientTests
         Assert.Throws<EnvelopeException>(() => EnvelopeOpener.Open(wrapped, stranger.EnvelopeKey));
     }
 
+    [Fact]
+    public void The_card_opens_it_through_its_own_X25519_agreement()
+    {
+        using var member = X25519Member.Create();
+        var key = ConversationKeys.NewKey();
+        var wrapped = ConversationKeys.SealTo(key, [member.Certificate]);
+
+        // The same envelope down the phone's path: SELECT, VERIFY, then GENERAL AUTHENTICATE with algorithm 0xE1 over
+        // the originator's raw 32 octets. The card performs the one private operation; the recipient lookup, the HKDF
+        // derivation, the unwrap and the content decode are the shared opener's, exactly as for every other key.
+        var opened = EnvelopeOpener.Open(wrapped, member.Card(), "123456");
+
+        Assert.Equal(key, opened.Content);
+        Assert.Equal("EC key agreement (X25519)", opened.Scheme);
+    }
+
     /// <summary>An X25519 "card": the certificate, and the one private operation its recipient needs, in software.</summary>
     private sealed class X25519Member : IDisposable
     {
+        private readonly X25519PrivateKeyParameters _privateKey;
+
         private X25519Member(X509Certificate2 certificate, X25519PrivateKeyParameters privateKey)
         {
             Certificate = certificate;
+            _privateKey = privateKey;
             EnvelopeKey = new SoftwareX25519Key(this, privateKey);
         }
 
         public X509Certificate2 Certificate { get; }
 
         public IEnvelopeKey EnvelopeKey { get; }
+
+        /// <summary>The same key reached as a PIV card, the agreement arriving as an APDU (firmware 5.7's algorithm 0xE1).</summary>
+        public FakePivCard Card() => new(Certificate, x25519Agree: point =>
+        {
+            var agreement = new X25519Agreement();
+            agreement.Init(_privateKey);
+            var shared = new byte[agreement.AgreementSize];
+            agreement.CalculateAgreement(new X25519PublicKeyParameters(point), shared, 0);
+            return shared;
+        });
 
         public static X25519Member Create()
         {

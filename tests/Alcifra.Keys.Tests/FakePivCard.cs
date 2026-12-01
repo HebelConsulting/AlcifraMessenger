@@ -16,10 +16,11 @@ namespace Alcifra.Keys.Tests;
 /// <param name="slotAttestation">What ATTEST for slot 9D answers (a certificate's DER), or null for none.</param>
 /// <param name="attestationCertificate">What GET DATA 5FFF01 (slot F9) answers, or null for none (6A82).</param>
 /// <param name="attestRefusal">The status word ATTEST answers instead: 6D00 (firmware without it), 6A80 (an imported key).</param>
+/// <param name="x25519Agree">An X25519 key's agreement over the peer's raw 32 octets, or null for an RSA or NIST-curve key.</param>
 /// <remarks>Like a real key it answers 6D00 to every PIV command until PIV is SELECTed (the 5Ci over Lightning did).</remarks>
 internal sealed class FakePivCard(
-    X509Certificate2 certificate, AsymmetricAlgorithm privateKey, string pin = "123456", byte[]? version = null, uint? serial = null,
-    byte[]? slotAttestation = null, byte[]? attestationCertificate = null, ushort? attestRefusal = null)
+    X509Certificate2 certificate, AsymmetricAlgorithm? privateKey = null, string pin = "123456", byte[]? version = null, uint? serial = null,
+    byte[]? slotAttestation = null, byte[]? attestationCertificate = null, ushort? attestRefusal = null, Func<byte[], byte[]>? x25519Agree = null)
     : IApduTransport
 {
     private static readonly byte[] KeyManagementObject = [0x5C, 0x03, 0x5F, 0xC1, 0x0B];
@@ -89,6 +90,14 @@ internal sealed class FakePivCard(
     private byte[] Operate(byte algorithm, byte[] template)
     {
         var inner = PivSession.Value(template, 0x7C);
+        if (x25519Agree is not null)
+        {
+            // RFC 8418 (core #1905): firmware 5.7+ spells X25519 as algorithm 0xE1, and the data is the peer's raw
+            // 32-octet public key — no point encoding.
+            Assert.True(algorithm == (byte)PivAlgorithm.X25519, "the session must name X25519 for an X25519 key");
+            return x25519Agree(PivSession.Value(inner, 0x85));
+        }
+
         if (privateKey is RSA rsa)
         {
             Assert.True(algorithm == (byte)PivAlgorithm.Rsa2048, "the session must name RSA-2048 for a 2048-bit key");
@@ -100,7 +109,7 @@ internal sealed class FakePivCard(
         }
 
         Assert.True(algorithm == (byte)PivAlgorithm.EccP256, "the session must name ECC P-256 for a P-256 key");
-        var ecdh = (ECDiffieHellman)privateKey;
+        var ecdh = Assert.IsAssignableFrom<ECDiffieHellman>(privateKey);
         var point = PivSession.Value(inner, 0x85);
         using var peer = ECDiffieHellman.Create(new ECParameters
         {
