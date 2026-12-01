@@ -24,9 +24,10 @@ public static class ConversationKeys
     public static byte[] NewKey() => RandomNumberGenerator.GetBytes(32);
 
     /// <summary>
-    /// Seals <paramref name="key"/> to every one of <paramref name="certificates"/>: RSA key transport, or elliptic-curve
-    /// key agreement with the SHA-256 X9.63 KDF and AES-256 key wrap (an originator key per recipient, on its own curve);
-    /// AES-256-CBC content. The shape the key library's <c>EnvelopeOpener</c> opens.
+    /// Seals <paramref name="key"/> to every one of <paramref name="certificates"/>: RSA key transport, elliptic-curve
+    /// key agreement with the SHA-256 X9.63 KDF and AES-256 key wrap (an originator key per recipient, on its own curve),
+    /// or — for an X25519 certificate — an RFC 8418 recipient with the HKDF-SHA256 scheme and AES-256 key wrap (core
+    /// #1905); AES-256-CBC content. The shape the key library's <c>EnvelopeOpener</c> opens.
     /// </summary>
     public static byte[] SealTo(byte[] key, IReadOnlyList<X509Certificate2> certificates)
     {
@@ -41,7 +42,13 @@ public static class ConversationKeys
         foreach (var certificate in certificates)
         {
             var recipient = parser.ReadCertificate(certificate.RawData);
-            if (recipient.GetPublicKey() is Org.BouncyCastle.Crypto.Parameters.ECPublicKeyParameters ec)
+            if (X25519Recipients.IsX25519(certificate))
+            {
+                // RFC 8418 (core #1905): the platform's CMS has no X25519 recipient, so one is built here — an
+                // X25519-only reader receives nothing otherwise.
+                generator.AddRecipientInfoGenerator(new X25519RecipientInfoGenerator(recipient));
+            }
+            else if (recipient.GetPublicKey() is Org.BouncyCastle.Crypto.Parameters.ECPublicKeyParameters ec)
             {
                 var originator = new Org.BouncyCastle.Crypto.Generators.ECKeyPairGenerator();
                 originator.Init(new Org.BouncyCastle.Crypto.Parameters.ECKeyGenerationParameters(ec.Parameters, random));
