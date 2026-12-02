@@ -36,9 +36,10 @@ jobs:
           dotnet test AlcifraMessenger.slnx --no-build
 
   # The screens' iOS build (MemoryPlayer's system player reading from memory) needs a Mac with Xcode; the Linux job above
-  # builds the rest. The same image packs the package (publish.yml), so what passes here is what ships.
+  # builds the rest. The same machine packs the package (publish.yml), so what passes here is what ships. It runs on the
+  # owner's Macs (self-hosted, ADR 1122): either machine carries the `macos` label.
   ios:
-    runs-on: macos-26
+    runs-on: [self-hosted, macos]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4.3.1

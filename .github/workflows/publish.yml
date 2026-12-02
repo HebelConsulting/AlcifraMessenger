@@ -20,7 +20,9 @@ permissions:
 
 jobs:
   publish:
-    runs-on: macos-26
+    # On the owner's Macs (self-hosted, ADR 1122): the screens carry an iOS build, which only Xcode makes. A release
+    # therefore waits for one of the Macs rather than a hosted image.
+    runs-on: [self-hosted, macos]
     environment: nuget
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
