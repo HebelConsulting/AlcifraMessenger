@@ -69,6 +69,10 @@ public sealed class MemberResource : HypermediaResource
     /// <summary>The member has read every message sent up to this moment; null while they have read nothing.</summary>
     public DateTimeOffset? ReadUpTo { get; set; }
 
+    /// <summary>When the member last advanced, the read moment the receipt line shows; null where unknown (a receipt
+    /// written before it was recorded).</summary>
+    public DateTimeOffset? ReadAt { get; set; }
+
     /// <summary>The member's e-mail: what a backup names them by, and a restore matches them with.</summary>
     public string Email { get; set; } = string.Empty;
 }

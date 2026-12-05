@@ -99,6 +99,11 @@ public sealed class ReadReceipt
     public Guid ConversationId { get; set; }
     public Guid UserId { get; set; }
     public DateTimeOffset ReadUpTo { get; set; }
+
+    /// <summary>When the marker last advanced — the wall clock at that moment, the read moment the receipt line shows
+    /// (owner decision 2026-12-05). Null for a receipt written before this column: its true moment is unknown, and the
+    /// line says plain «Read» until the member reads again.</summary>
+    public DateTimeOffset? ReadAt { get; set; }
 }
 
 /// <summary>

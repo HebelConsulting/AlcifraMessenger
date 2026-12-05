@@ -258,6 +258,7 @@ public sealed class ConversationsController(
                 IsAdmin = view.AdminIds.Contains(m),
                 DisplayName = view.Names.GetValueOrDefault(m, string.Empty),
                 ReadUpTo = view.ReadUpTo.TryGetValue(m, out var read) ? read : null,
+                ReadAt = view.ReadAt.TryGetValue(m, out var readAt) ? readAt : null,
                 Email = view.Emails.GetValueOrDefault(m, string.Empty),
                 // History — restored (its members are the backup's, by their ids there) or left — changes no member.
                 Links = view.IsReadOnly ? [] :
