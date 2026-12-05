@@ -42,7 +42,7 @@ public sealed class ConversationTests : IDisposable
 
         _conversations = new Conversations(_db, _archive, _caller);
         _files = new Files(_archive, _conversations);
-        _messages = new Messages(_db, _conversations, _files, _notices, NullLogger<Messages>.Instance);
+        _messages = new Messages(_db, _conversations, _files, _notices, new FakeLiveEvents(), NullLogger<Messages>.Instance);
     }
 
     public void Dispose()

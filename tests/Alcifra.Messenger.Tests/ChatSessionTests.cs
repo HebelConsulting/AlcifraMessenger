@@ -262,4 +262,29 @@ public sealed class ChatSessionTests : IAsyncDisposable
         Assert.Equal(3, forAnna.Epoch);   // one for the add, one for the removal
         Assert.Equal(["Only for Tom", "Welcome Eve", "Tom is gone"], await ReadAllAsync(annas, forAnna));
     }
+
+    [Fact]
+    public async Task Sending_announces_the_message_live_to_the_other_members_and_never_the_sender()
+    {
+        // The other members' OPEN screens read again over the core's live hub, on the road the typing event takes (#26,
+        // owner report 2026-12-05: a screen in front never refreshed by itself). The push signal covers a closed app.
+        var (anna, tom) = (Person("Anna"), Person("Tom"));
+        await _rig.StartAsync();
+        _rig.Caller.UserId = anna;
+        await _rig.Api.DiscoverAsync();
+        var annas = SessionOf(anna);
+        var tomAsPerson = Assert.Single((await _rig.Api.PeopleAsync("tom")).Items);
+        var chat = await annas.StartDirectAsync(await _rig.Api.ConversationsAsync(), tomAsPerson);
+        var (page, _) = await annas.MessagesAsync(chat);
+        _rig.Live.Sent.Clear();   // ignore whatever starting the chat told
+
+        await annas.SendAsync(chat, page, "Hello Tom");
+
+        var sent = Assert.Single(_rig.Live.Sent);
+        Assert.Equal("message", sent.Name);
+        Assert.Equal([tom], sent.RecipientUserIds);
+        var heard = Alcifra.Messenger.Client.Display.MessageEvent.Parse(sent.Name, sent.Payload);
+        Assert.NotNull(heard);
+        Assert.Equal((chat.Id, anna), (heard.Conversation, heard.User));
+    }
 }
