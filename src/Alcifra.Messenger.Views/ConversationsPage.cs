@@ -32,6 +32,7 @@ internal sealed class ConversationsPage : ContentPage
     private Guid? _visited;   // the conversation a page above showed last: marked for a moment when Back returns
     private int _flash;
     private IDisposable? _arrivals;   // while in front: an arrival reads the list again (#26)
+    private IDisposable? _live;       // while in front: a message event takes the arrival road, not waiting for a push
     private readonly ToolbarItem _preferences;   // the caller's own settings, in the menu while the server offers them
     private ConversationList? _preferencesFrom;
 
@@ -85,6 +86,15 @@ internal sealed class ConversationsPage : ContentPage
         base.OnAppearing();
         _inFront = true;
         _arrivals ??= _screens.Open.Show(this, conversation: null, () => _list.LoadAsync(quiet: true));
+        // A message event re-reads the list through the same arrival road a push takes (owner report, 2026-12-05): a
+        // screen in front never waits for a push, which is what wakes a CLOSED app. Safe from the connection's thread.
+        _live ??= _screens.Live.Subscribe((name, payload) =>
+        {
+            if (MessageEvent.Parse(name, payload) is { } arrived)
+            {
+                _screens.Arrived(arrived.Conversation);
+            }
+        });
         Arrange();   // a narrowing while covered is done now
         await _list.LoadAsync();
     }
@@ -95,6 +105,8 @@ internal sealed class ConversationsPage : ContentPage
         _inFront = false;
         _arrivals?.Dispose();
         _arrivals = null;
+        _live?.Dispose();
+        _live = null;
         _pane.Active = false;
         if (!Navigation.NavigationStack.Contains(this))
         {

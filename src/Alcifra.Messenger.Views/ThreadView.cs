@@ -169,9 +169,18 @@ internal sealed class ThreadView : ScreenView
         ShowTypers();
     }
 
-    // Off the connection's thread: only this conversation's typing, drawn on the UI thread.
+    // Off the connection's thread: a message anywhere the caller can see reads the open screens again through the SAME
+    // arrival road a "new messages" push takes (#26, owner report 2026-12-05: the phone in front never refreshed by
+    // itself, because a foreground screen waited for a push) — coalesced and paused-aware, safe from any thread; and
+    // only this conversation's typing, drawn on the UI thread.
     private void HeardLive(string name, string payload)
     {
+        if (MessageEvent.Parse(name, payload) is { } arrived)
+        {
+            Screens.Arrived(arrived.Conversation);
+            return;
+        }
+
         if (TypingEvent.Parse(name, payload) is not { } heard || heard.Conversation != _conversation.Id)
         {
             return;

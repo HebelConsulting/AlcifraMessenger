@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 using Alcifra.Messenger.ReadModel;
@@ -10,12 +11,22 @@ namespace Alcifra.Messenger;
 /// the sender is a member, that the ciphertext is under the current epoch, and that only the sender changes a message.
 /// </summary>
 public sealed class Messages(
-    MessengerReadModelContext db, Conversations conversations, Files files, IModuleNotices notices, ILogger<Messages> logger)
+    MessengerReadModelContext db, Conversations conversations, Files files, IModuleNotices notices, IModuleLiveEvents live,
+    ILogger<Messages> logger)
 {
     /// <summary>What a member's phone shows: no sender and no text, because it reaches a lock screen.</summary>
     public const string SignalTitle = "New messages";
 
     public const string SignalBody = "Messenger";
+
+    /// <summary>The live event's name, which the Messenger's clients branch on: a message was sent, edited or deleted.</summary>
+    private const string LiveEventName = "message";
+
+    private static readonly JsonSerializerOptions LiveJson = new(JsonSerializerDefaults.Web);
+
+    // What a live message event carries: which conversation changed, who changed it and which message. The screens
+    // branch on the conversation and read the rest themselves.
+    private sealed record LiveMessage(Guid Conversation, Guid User, Guid Message);
 
     /// <summary>The most files one message carries (owner decision 2026-10-21: the composer's chips are one message).</summary>
     public const int MaxFiles = 10;
@@ -111,6 +122,7 @@ public sealed class Messages(
 
         await db.SaveChangesAsync(cancellationToken);
         await SignalOthersAsync(view, cancellationToken);
+        await AnnounceAsync(view, message, cancellationToken);
         return message;
     }
 
@@ -143,6 +155,34 @@ public sealed class Messages(
     private async Task<List<Guid>> AllFilesAsync(Message message, CancellationToken cancellationToken) =>
         message.AttachmentDocumentId is not { } first ? []
             : [first, .. await db.MessageFiles.Where(f => f.MessageId == message.Id).OrderBy(f => f.Position).Select(f => f.DocumentId).ToListAsync(cancellationToken)];
+
+    // After the message is stored (or changed), the other members' OPEN screens are told over the core's live hub
+    // (ABI 1.25, core ADR 0957) — the road the "is typing" event already takes. This is what makes a screen in front
+    // show a reply without the user pulling: the signal below reaches a CLOSED app, through its push. Best effort like
+    // the signal: a live event that fails must not make a sent message look unsent.
+    private async Task AnnounceAsync(Conversations.View view, Message message, CancellationToken cancellationToken)
+    {
+        var others = view.Members.Where(m => m != view.Me).Take(ModuleLiveEvent.MaxRecipients).ToList();
+        if (others.Count == 0)
+        {
+            return;
+        }
+
+        var payload = JsonSerializer.Serialize(new LiveMessage(view.Id, view.Me, message.Id), LiveJson);
+        try
+        {
+            await live.SendAsync(new ModuleLiveEvent(others, LiveEventName, payload), cancellationToken);
+        }
+        catch (ModuleLiveEventRefusedException refused)
+        {
+            // Dropped: the screens read themselves when they come back. Debug, since the core logs its own refusal.
+            logger.LogDebug("A message event in {ConversationId} was dropped: {ErrorCode}", view.Id, refused.ErrorCode);
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            logger.LogWarning(exception, "Could not announce message {MessageId} in conversation {ConversationId}", message.Id, view.Id);
+        }
+    }
 
     // After the message is stored: a signal that fails must not make a sent message look unsent, so it is logged, not
     // thrown. The core folds repeats into the member's unread signal, so a burst pushes their phone once.
@@ -177,13 +217,14 @@ public sealed class Messages(
 
         (message.Epoch, message.Ciphertext, message.EditedAt, message.ConcurrencyToken) = (epoch, ciphertext, DateTimeOffset.UtcNow, Guid.NewGuid());
         await SaveTrackedAsync(cancellationToken);
+        await AnnounceAsync(view, message, cancellationToken);
         return message;
     }
 
     /// <summary>The sender deletes the message for everyone: the text is gone, the place in the thread stays.</summary>
     public async Task DeleteForEveryoneAsync(Guid conversationId, Guid messageId, Guid? ifMatch, CancellationToken cancellationToken)
     {
-        var (message, _) = await OwnAsync(conversationId, messageId, ifMatch, cancellationToken);
+        var (message, view) = await OwnAsync(conversationId, messageId, ifMatch, cancellationToken);
         var carried = await AllFilesAsync(message, cancellationToken);
         (message.Ciphertext, message.DeletedAt, message.ConcurrencyToken, message.AttachmentDocumentId) = ([], DateTimeOffset.UtcNow, Guid.NewGuid(), null);
         db.MessageFiles.RemoveRange(db.MessageFiles.Where(f => f.MessageId == message.Id));
@@ -192,6 +233,8 @@ public sealed class Messages(
         {
             await files.DeleteForEveryoneAsync(file, cancellationToken);   // the files go with their message, references too
         }
+
+        await AnnounceAsync(view, message, cancellationToken);
     }
 
     /// <summary>Hides a message for the caller only.</summary>
