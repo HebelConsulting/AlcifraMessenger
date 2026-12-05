@@ -27,7 +27,7 @@
       Schweighofplatz 7 \
       6010 Kriens (LU) \
       Switzerland \
-      #link("mailto:support@simplarchive.dev")[support\@simplarchive.dev]
+      #link("mailto:support@alcifra.com")[support\@alcifra.com]
     ]
   ]
 ]
@@ -77,9 +77,9 @@ certificates they enrol are the ones conversations are sealed to.
   files open only in the app and nothing hands them on (see _Photos and files_).
 
 ```sh
-saconsole module activate --module messenger
-echo <repository id> | saconsole module settings set messenger messenger.repositoryId --stdin
-echo true | saconsole module settings set messenger messenger.filesStayInApp --stdin   # optional
+alcifra module activate --module messenger
+echo <repository id> | alcifra module settings set messenger messenger.repositoryId --stdin
+echo true | alcifra module settings set messenger messenger.filesStayInApp --stdin   # optional
 ```
 
 Every user's personal space gets a folder *My Messages*#idx("My Messages"), provisioned by the archive while the module
@@ -203,8 +203,8 @@ delivered, your own sealed copy of each conversation key, and each file as the e
 decrypted to make it, so it opens only with a key whose certificate it was sealed to.]
 
 ```
-saconsole messenger backup --out conversations.simplarchive-messages
-saconsole messenger restore --file conversations.simplarchive-messages
+alcifra messenger backup --out conversations.alcifra-messages
+alcifra messenger restore --file conversations.alcifra-messages
 ```
 
 - *Restoring on another installation.* Each conversation comes back as *history*, marked *Restored* and read-only: you
@@ -259,5 +259,7 @@ For those who audit it:
 = Not yet
 
 - *Disappearing messages* are not offered.
+
+#heading(numbering: none)[Index]
 
 #index-page()
