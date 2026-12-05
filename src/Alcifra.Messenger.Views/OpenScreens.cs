@@ -11,7 +11,7 @@ namespace Alcifra.Messenger.Views;
 internal sealed class OpenScreens
 {
     private readonly Lock _gate = new();
-    private readonly List<ReloadOnArrival> _showing = [];
+    private readonly List<Showing> _showing = [];
 
     /// <summary>
     /// <paramref name="conversation"/>'s thread (null: the list) is on show on <paramref name="page"/>: arrivals for it
@@ -19,10 +19,10 @@ internal sealed class OpenScreens
     /// </summary>
     public IDisposable Show(Page page, Guid? conversation, Func<Task> reload)
     {
-        var screen = new ReloadOnArrival(conversation, () => page.Dispatcher.DispatchAsync(reload));
+        var screen = new Showing(conversation, new ReloadOnArrival(conversation, () => page.Dispatcher.DispatchAsync(reload)));
         var window = page.Window;
-        void Paused(object? sender, EventArgs e) => screen.Paused();
-        void Resumed(object? sender, EventArgs e) => screen.Resumed();
+        void Paused(object? sender, EventArgs e) => screen.Pause();
+        void Resumed(object? sender, EventArgs e) => screen.Resume();
         if (window is not null)
         {
             window.Stopped += Paused;
@@ -53,7 +53,7 @@ internal sealed class OpenScreens
     /// <summary>Something new arrived, in <paramref name="conversation"/> where the host knows.</summary>
     public void Arrived(Guid? conversation)
     {
-        ReloadOnArrival[] showing;
+        Showing[] showing;
         lock (_gate)
         {
             showing = [.. _showing];
@@ -61,8 +61,46 @@ internal sealed class OpenScreens
 
         foreach (var screen in showing)
         {
-            screen.Arrived(conversation);
+            screen.Reload.Arrived(conversation);
         }
+    }
+
+    /// <summary>
+    /// Whether <paramref name="conversation"/>'s THREAD is on show right now — in front and the app active, its page in
+    /// front or the top of the split's active pane. The list is never "showing" a conversation: its preview does not
+    /// show the chat. What the host asks to keep an OS notification off what is already on screen (owner decision
+    /// 2026-12-05).
+    /// </summary>
+    public bool Shows(Guid conversation)
+    {
+        lock (_gate)
+        {
+            return _showing.Any(s => s.InFront && s.Conversation == conversation);
+        }
+    }
+
+    // One screen on show: what it is of, and whether the app is in front right now (paused when the window stops).
+    private sealed class Showing(Guid? conversation, ReloadOnArrival reload)
+    {
+        public Guid? Conversation { get; } = conversation;
+
+        public ReloadOnArrival Reload { get; } = reload;
+
+        public bool InFront { get; private set; } = true;
+
+        public void Pause()
+        {
+            InFront = false;
+            Reload.Paused();
+        }
+
+        public void Resume()
+        {
+            InFront = true;
+            Reload.Resumed();
+        }
+
+        public void Stop() => Reload.Stop();
     }
 
     private sealed class Shown(Action hide) : IDisposable

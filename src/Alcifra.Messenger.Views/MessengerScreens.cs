@@ -102,6 +102,13 @@ public sealed class MessengerScreens(
     /// signed-in session and builds every page from it.</remarks>
     public void Arrived(Guid? conversationId = null) => Open.Arrived(conversationId);
 
+    /// <summary>
+    /// Whether <paramref name="conversationId"/>'s thread is on show RIGHT NOW — its page in front (or the split's
+    /// active pane top) and the app active. The host asks before raising an OS notification: what is already on screen
+    /// needs none (owner decision 2026-12-05). False while no Messenger screen is open or the app is in the background.
+    /// </summary>
+    public bool ShowsConversation(Guid conversationId) => Open.Shows(conversationId);
+
     /// <summary>The screens on show, which <see cref="Arrived"/> reloads.</summary>
     internal OpenScreens Open { get; } = new();
 
