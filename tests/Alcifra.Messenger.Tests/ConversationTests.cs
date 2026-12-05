@@ -218,7 +218,10 @@ public sealed class ConversationTests : IDisposable
         await _messages.HideForMeAsync(id, first.Id, default);
         Assert.Single((await _messages.PageAsync(id, null, 50, default)).Page);
         await _messages.MarkReadAsync(id, DateTimeOffset.UtcNow.AddMinutes(1), default);
+        var receipt = await _db.ReadReceipts.SingleAsync(r => r.ConversationId == id && r.UserId == _tom);
+        Assert.NotNull(receipt.ReadAt);   // WHEN it was read, not only how far (owner decision 2026-12-05)
         await _messages.MarkReadAsync(id, DateTimeOffset.UtcNow.AddYears(-1), default);   // an older device changes nothing
+        Assert.Equal(receipt.ReadAt, (await _db.ReadReceipts.SingleAsync(r => r.ConversationId == id && r.UserId == _tom)).ReadAt);
         Assert.Equal(0, (await _conversations.MemberViewAsync(id, default)).Unread);
 
         As(_anna);

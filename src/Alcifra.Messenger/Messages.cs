@@ -255,7 +255,9 @@ public sealed class Messages(
         }
     }
 
-    /// <summary>Moves the caller's read marker forward; an older value from another device changes nothing.</summary>
+    /// <summary>Moves the caller's read marker forward; an older value from another device changes nothing. The moment
+    /// it advances is recorded too — the receipt line shows WHEN the partner read, not only how far (owner decision
+    /// 2026-12-05).</summary>
     public async Task MarkReadAsync(Guid conversationId, DateTimeOffset readUpTo, CancellationToken cancellationToken)
     {
         await conversations.MemberViewAsync(conversationId, cancellationToken);
@@ -264,11 +266,11 @@ public sealed class Messages(
         if (receipt is null)
         {
             var tenantId = (await db.KeyEpochs.FirstAsync(e => e.ConversationId == conversationId, cancellationToken)).TenantId;
-            db.ReadReceipts.Add(new ReadReceipt { TenantId = tenantId, ConversationId = conversationId, UserId = me, ReadUpTo = readUpTo });
+            db.ReadReceipts.Add(new ReadReceipt { TenantId = tenantId, ConversationId = conversationId, UserId = me, ReadUpTo = readUpTo, ReadAt = DateTimeOffset.UtcNow });
         }
         else if (readUpTo > receipt.ReadUpTo)
         {
-            receipt.ReadUpTo = readUpTo;
+            (receipt.ReadUpTo, receipt.ReadAt) = (readUpTo, DateTimeOffset.UtcNow);
         }
 
         await db.SaveChangesAsync(cancellationToken);

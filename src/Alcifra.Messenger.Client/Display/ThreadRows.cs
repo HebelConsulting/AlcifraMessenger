@@ -1,4 +1,3 @@
-using System.Globalization;
 using Alcifra.Messenger.Client;
 using Alcifra.Messenger.Client.Api;
 
@@ -81,7 +80,9 @@ public static class ThreadRows
             var quote = o.Message.ReplyToId is { } replied && byId.TryGetValue(replied, out var original)
                 ? $"{NameOf(original.Message.SenderUserId, names, me)}: {Excerpt(original)}"
                 : null;
-            var time = o.Message.SentAt.ToLocalTime().ToString("t", CultureInfo.CurrentCulture);
+            // The same ladder the receipt line uses (owner decision 2026-12-05): time alone today, the weekday within
+            // six days, the date when older, the year across New Year.
+            var time = WhenText.Of(o.Message.SentAt, DateTimeOffset.Now);
             var footer = o.Message.EditedAt is not null && o.State == MessageState.Readable ? $"{time} · {ViewText.Get("Edited")}" : time;
             footer = o.Message.Restored ? $"{footer} · {ViewText.Get("RestoredMark")}" : footer;   // as trustworthy as its restorer
             var readable = o.State == MessageState.Readable;
@@ -118,9 +119,15 @@ public static class ThreadRows
     {
         var others = conversation.Members.Where(m => m.UserId != me).ToList();
         var readers = others.Where(m => m.ReadUpTo >= row.Message.SentAt).ToList();
+        // WHEN the partner read, beside «Read» (owner decision 2026-12-05): a direct chat names the moment, in the ladder
+        // every surface shares; a group keeps its count — one moment would be a lie about the other readers. Unknown for
+        // a receipt written before the moment was recorded.
+        var readAt = conversation.IsDirect ? readers.Select(m => m.ReadAt).Max() : null;
         return row with
         {
-            Receipt = conversation.IsDirect ? ViewText.Get("Read") : ViewText.Get("ReadBy", readers.Count, others.Count),
+            Receipt = conversation.IsDirect
+                ? readAt is { } at ? $"{ViewText.Get("Read")} · {WhenText.Of(at, DateTimeOffset.Now)}" : ViewText.Get("Read")
+                : ViewText.Get("ReadBy", readers.Count, others.Count),
             ReadBy = conversation.IsDirect ? [] : [.. readers.Select(m => NameOf(m.UserId, names, me))],
         };
     }

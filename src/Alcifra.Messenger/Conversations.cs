@@ -39,6 +39,11 @@ public sealed class Conversations(MessengerReadModelContext db, IModuleArchiveFa
         /// <summary>How far each member has read, for the thread's receipt line; absent for one who has read nothing.</summary>
         public IReadOnlyDictionary<Guid, DateTimeOffset> ReadUpTo { get; init; } = new Dictionary<Guid, DateTimeOffset>();
 
+        /// <summary>When each member last advanced their marker — the moment they read up to <see cref="ReadUpTo"/>; null
+        /// where unknown (a receipt written before it was recorded). The receipt line shows it (owner decision
+        /// 2026-12-05).</summary>
+        public IReadOnlyDictionary<Guid, DateTimeOffset?> ReadAt { get; init; } = new Dictionary<Guid, DateTimeOffset?>();
+
         /// <summary>Each member's e-mail: what a backup names them by, and a restore matches them with.</summary>
         public IReadOnlyDictionary<Guid, string> Emails { get; init; } = new Dictionary<Guid, string>();
 
@@ -105,8 +110,8 @@ public sealed class Conversations(MessengerReadModelContext db, IModuleArchiveFa
         var myEmail = (await caller.GetIdentityAsync(cancellationToken))?.Email;
         // Every member's read position at once: the caller's for the unread count, everyone's for the receipt line.
         var receipts = await db.ReadReceipts.AsNoTracking().Where(r => r.ConversationId == conversationId)
-            .ToDictionaryAsync(r => r.UserId, r => r.ReadUpTo, cancellationToken);
-        DateTimeOffset? readUpTo = receipts.TryGetValue(me, out var mineRead) ? mineRead : null;
+            .ToDictionaryAsync(r => r.UserId, r => new { r.ReadUpTo, r.ReadAt }, cancellationToken);
+        DateTimeOffset? readUpTo = receipts.TryGetValue(me, out var mineRead) ? mineRead.ReadUpTo : null;
         var hidden = db.HiddenMessages.Where(h => h.UserId == me).Select(h => h.MessageId);
         var unread = (await db.Messages
                 .Where(m => m.ConversationId == conversationId && m.SenderUserId != me && m.DeletedAt == null && !hidden.Contains(m.Id))
@@ -148,7 +153,8 @@ public sealed class Conversations(MessengerReadModelContext db, IModuleArchiveFa
             Names = names,
             Emails = emails,
             MyKeys = myKeys,
-            ReadUpTo = receipts.Where(r => keys.Any(k => k.UserId == r.Key)).ToDictionary(),
+            ReadUpTo = receipts.Where(r => keys.Any(k => k.UserId == r.Key)).ToDictionary(r => r.Key, r => r.Value.ReadUpTo),
+            ReadAt = receipts.Where(r => keys.Any(k => k.UserId == r.Key)).ToDictionary(r => r.Key, r => r.Value.ReadAt),
             NeedsNewEpoch = await db.KeyEpochs.AnyAsync(e => e.ConversationId == conversationId && e.Epoch == epoch && e.ClosedAt != null, cancellationToken),
         };
     }
