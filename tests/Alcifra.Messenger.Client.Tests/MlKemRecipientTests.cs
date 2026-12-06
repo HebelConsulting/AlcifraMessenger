@@ -77,6 +77,33 @@ public sealed class MlKemRecipientTests
     }
 
     [Fact]
+    public void A_mixed_KEM_and_card_envelope_still_opens_for_the_card_key()
+    {
+        // The platform refuses ANY envelope carrying an OtherRecipientInfo (pinned below); a card reader of a mixed
+        // envelope must still open its own recipient, which is what the raw fallback is for (core #2623).
+        using var kemMember = MlKemMember.Create();
+        using var rsa = System.Security.Cryptography.RSA.Create(2048);
+        var request = new System.Security.Cryptography.X509Certificates.CertificateRequest(
+            "CN=Card reader", rsa, System.Security.Cryptography.HashAlgorithmName.SHA256,
+            System.Security.Cryptography.RSASignaturePadding.Pkcs1);
+        request.CertificateExtensions.Add(new System.Security.Cryptography.X509Certificates.X509KeyUsageExtension(
+            System.Security.Cryptography.X509Certificates.X509KeyUsageFlags.KeyEncipherment, critical: false));
+        using var rsaCertificate = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddYears(1));
+        using var card = new SoftwareRsaKey(X509CertificateLoader.LoadCertificate(rsaCertificate.RawData), rsa);
+
+        var key = ConversationKeys.NewKey();
+        var wrapped = ConversationKeys.SealTo(key, [kemMember.Certificate, card.Certificate]);
+
+        // The platform's own refusal, pinned: this is WHY the fallback exists.
+        Assert.ThrowsAny<System.Security.Cryptography.CryptographicException>(() => new System.Security.Cryptography.Pkcs.EnvelopedCms().Decode(wrapped));
+
+        var opened = EnvelopeOpener.Open(wrapped, card);
+        Assert.Equal(key, opened.Content);
+        Assert.StartsWith("RSA key transport", opened.Scheme);
+        Assert.Equal(key, kemMember.Open(wrapped));   // the KEM reader still opens its own recipient
+    }
+
+    [Fact]
     public void The_librarys_opener_opens_the_pure_recipient()
     {
         using var member = MlKemMember.Create();
@@ -113,6 +140,24 @@ public sealed class MlKemRecipientTests
         }
 
         throw new Xunit.Sdk.XunitException("The envelope carries no id-ori-kem recipient.");
+    }
+
+    /// <summary>A software card key: the certificate and the one private operation an RSA recipient needs.</summary>
+    private sealed class SoftwareRsaKey(X509Certificate2 certificate, System.Security.Cryptography.RSA key) : IEnvelopeKey, IDisposable
+    {
+        public X509Certificate2 Certificate { get; } = certificate;
+
+        public void Unlock()
+        {
+            // No PIN in software.
+        }
+
+        public byte[] Agree(byte[] originatorPoint) => throw new NotSupportedException("an RSA key does no key agreement.");
+
+        public byte[] Decrypt(byte[] encryptedKey, System.Security.Cryptography.RSAEncryptionPadding padding) =>
+            key.Decrypt(encryptedKey, padding);
+
+        public void Dispose() => Certificate.Dispose();
     }
 
     /// <summary>RFC 9629's kekLength: BC 2.7 has no getter, so field [5] of the sequence is read directly.</summary>
