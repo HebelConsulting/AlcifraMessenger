@@ -1,0 +1,243 @@
+using System.Security.Cryptography.X509Certificates;
+using Alcifra.Keys.Envelopes;
+using Org.BouncyCastle.Asn1;
+using Org.BouncyCastle.Asn1.Cms;
+using Org.BouncyCastle.Asn1.X509;
+using Org.BouncyCastle.Crypto.Generators;
+using Org.BouncyCastle.Crypto.Kems;
+using Org.BouncyCastle.Crypto.Parameters;
+using Org.BouncyCastle.Math;
+using Org.BouncyCastle.Security;
+
+namespace Alcifra.Messenger.Client.Tests;
+
+// RFC 9629 / ADR 1139 (core #2623): a reader whose certificate carries an ML-KEM key receives the conversation key as
+// a KEMRecipientInfo inside OtherRecipientInfo (id-ori-kem) — pure ML-KEM-768 (RFC 9935), and the composite
+// MLKEM768-X25519-SHA3-256 key (draft-ietf-lamps-pq-composite-kem-24). This proves the SEALER's output opens: the test
+// decapsulates exactly as the opener must, and asserts the recipient's shape. The production opener (Alcifra.Keys)
+// follows in the same slice.
+public sealed class MlKemRecipientTests
+{
+    private const string IdOriKem = "1.2.840.113549.1.9.16.13.3";
+    private const string IdMlKem768 = "2.16.840.1.101.3.4.4.2";
+    private const string IdHybrid = "1.3.6.1.5.5.7.6.58";
+    private const string IdHkdfSha256 = "1.2.840.113549.1.9.16.3.28";
+    private const string IdAes256Wrap = "2.16.840.1.101.3.4.1.45";
+
+    [Fact]
+    public void An_ML_KEM_reader_receives_the_conversation_key_and_the_recipient_has_the_RFC_9629_shape()
+    {
+        using var member = MlKemMember.Create();
+        var key = ConversationKeys.NewKey();
+
+        var wrapped = ConversationKeys.SealTo(key, [member.Certificate]);
+
+        var kemRi = KemRecipientOf(wrapped);
+        Assert.Equal(IdMlKem768, kemRi.Kem.Algorithm.Id);
+        Assert.Null(kemRi.Kem.Parameters);
+        Assert.Equal(IdHkdfSha256, kemRi.Kdf.Algorithm.Id);
+        Assert.Equal(IdAes256Wrap, kemRi.Wrap.Algorithm.Id);
+        Assert.Null(kemRi.Ukm);
+        Assert.Equal(32, KemFields.KekLength(kemRi));                       // the KEK is the 32-byte content key's size
+        Assert.Equal(1088, kemRi.Kemct.GetOctets().Length);        // ML-KEM-768's ciphertext
+        Assert.Equal(40, kemRi.EncryptedKey.GetOctets().Length);   // 32-byte key + RFC 3394 overhead
+        Assert.Equal(key, member.Open(wrapped));
+    }
+
+    [Fact]
+    public void The_hybrid_reader_opens_with_the_drafts_combiner()
+    {
+        using var member = MlKemMember.Create(hybrid: true);
+        var key = ConversationKeys.NewKey();
+
+        var wrapped = ConversationKeys.SealTo(key, [member.Certificate]);
+
+        var kemRi = KemRecipientOf(wrapped);
+        Assert.Equal(IdHybrid, kemRi.Kem.Algorithm.Id);
+        Assert.Equal(1120, kemRi.Kemct.GetOctets().Length);   // ML-KEM ct || ephemeral X25519 key
+        Assert.Equal(key, member.Open(wrapped));
+    }
+
+    [Fact]
+    public void A_mixed_envelope_addresses_the_ML_KEM_reader_beside_the_RSA_and_EC_readers()
+    {
+        using var member = MlKemMember.Create();
+        using var rsaKey = System.Security.Cryptography.RSA.Create(2048);
+        var request = new System.Security.Cryptography.X509Certificates.CertificateRequest(
+            "CN=Test RSA member", rsaKey, System.Security.Cryptography.HashAlgorithmName.SHA256, System.Security.Cryptography.RSASignaturePadding.Pkcs1);
+        using var rsa = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddYears(1));
+        var key = ConversationKeys.NewKey();
+
+        var wrapped = ConversationKeys.SealTo(key, [member.Certificate, X509CertificateLoader.LoadCertificate(rsa.RawData)]);
+
+        var contentInfo = ContentInfo.GetInstance(Asn1Object.FromByteArray(wrapped));
+        var recipients = EnvelopedData.GetInstance(contentInfo.Content).RecipientInfos;
+        Assert.Equal(2, recipients.Count);   // the KEM one in the ORI arm, the RSA one exactly as before
+        Assert.Equal(key, member.Open(wrapped));
+    }
+
+    private static KemRecipientInfo KemRecipientOf(byte[] wrapped)
+    {
+        var contentInfo = ContentInfo.GetInstance(Asn1Object.FromByteArray(wrapped));
+        var recipients = EnvelopedData.GetInstance(contentInfo.Content).RecipientInfos;
+        foreach (var entry in recipients)
+        {
+            if (RecipientInfo.GetInstance(entry).Info is OtherRecipientInfo other && other.OriType.Id == IdOriKem)
+            {
+                return KemRecipientInfo.GetInstance(other.OriValue);
+            }
+        }
+
+        throw new Xunit.Sdk.XunitException("The envelope carries no id-ori-kem recipient.");
+    }
+
+    /// <summary>RFC 9629's kekLength: BC 2.7 has no getter, so field [5] of the sequence is read directly.</summary>
+    private static class KemFields
+    {
+        public static int KekLength(KemRecipientInfo recipient) =>
+            DerInteger.GetInstance(Asn1Sequence.GetInstance(recipient.ToAsn1Object())[5]).IntValueExact;
+    }
+
+    /// <summary>An ML-KEM "card": the certificate, and the one private operation its recipient needs, in software.</summary>
+    private sealed class MlKemMember : IDisposable
+    {
+        private readonly MLKemPrivateKeyParameters _private;
+        private readonly X25519PrivateKeyParameters? _x25519;
+
+        private MlKemMember(X509Certificate2 certificate, MLKemPrivateKeyParameters @private, X25519PrivateKeyParameters? x25519)
+        {
+            Certificate = certificate;
+            _private = @private;
+            _x25519 = x25519;
+        }
+
+        public X509Certificate2 Certificate { get; }
+
+        /// <summary>Opens the envelope the way the production opener must: decapsulate, derive, unwrap, decrypt.</summary>
+        public byte[] Open(byte[] wrapped)
+        {
+            var enveloped = EnvelopedData.GetInstance(ContentInfo.GetInstance(Asn1Object.FromByteArray(wrapped)).Content);
+            var recipient = KemRecipientOf(wrapped);
+            var contentKey = ContentKey(recipient);
+            var content = enveloped.EncryptedContentInfo;
+            var iv = Asn1OctetString.GetInstance(content.ContentEncryptionAlgorithm.Parameters).GetOctets();
+            using var aes = System.Security.Cryptography.Aes.Create();
+            aes.Key = contentKey;
+            return aes.DecryptCbc(content.EncryptedContent.GetOctets(), iv);
+        }
+
+        // The content key: decapsulate, then (hybrid) agree, then recompute the combiner, then derive and unwrap.
+        private byte[] ContentKey(KemRecipientInfo recipient)
+        {
+            var ciphertext = recipient.Kemct.GetOctets();
+            var kem = new MLKemDecapsulator(MLKemParameters.ml_kem_768);
+            kem.Init(_private);
+            if (_x25519 is null)
+            {
+                var secret = new byte[kem.SecretLength];
+                kem.Decapsulate(ciphertext, 0, ciphertext.Length, secret, 0, secret.Length);
+                return Unwrap(recipient, secret);
+            }
+
+            var mlKemSecret = new byte[kem.SecretLength];
+            kem.Decapsulate(ciphertext, 0, 1088, mlKemSecret, 0, mlKemSecret.Length);
+            var ephemeral = new X25519PublicKeyParameters(ciphertext, 1088);
+            var agreement = new Org.BouncyCastle.Crypto.Agreement.X25519Agreement();
+            agreement.Init(_x25519);
+            var x25519Secret = new byte[agreement.AgreementSize];
+            agreement.CalculateAgreement(ephemeral, x25519Secret, 0);
+            var combiner = new Org.BouncyCastle.Crypto.Digests.Sha3Digest(256);
+            combiner.BlockUpdate(mlKemSecret, 0, mlKemSecret.Length);
+            combiner.BlockUpdate(x25519Secret, 0, x25519Secret.Length);
+            combiner.BlockUpdate(ciphertext, 1088, 32);
+            // The combiner's tradPK is the recipient's X25519 HALF: the last 32 raw octets of the composite SPKI.
+            var bc = new Org.BouncyCastle.X509.X509CertificateParser().ReadCertificate(Certificate.RawData);
+            var spkiRaw = TbsCertificateStructure.GetInstance(Asn1Sequence.GetInstance(Asn1Object.FromByteArray(bc.GetEncoded()))[0])
+                .SubjectPublicKeyInfo.PublicKey.GetBytes();
+            combiner.BlockUpdate(spkiRaw, spkiRaw.Length - 32, 32);
+            byte[] label = [0x5c, 0x2e, 0x2f, 0x2f, 0x5e, 0x5c];
+            combiner.BlockUpdate(label, 0, label.Length);
+            var secret2 = new byte[32];
+            combiner.DoFinal(secret2, 0);
+            return Unwrap(recipient, secret2);
+        }
+
+        private static byte[] Unwrap(KemRecipientInfo recipient, byte[] secret)
+        {
+            var otherInfo = new DerSequence(recipient.Wrap, DerInteger.ValueOf(KemFields.KekLength(recipient)));
+            var hkdf = new HkdfBytesGenerator(new Org.BouncyCastle.Crypto.Digests.Sha256Digest());
+            hkdf.Init(new HkdfParameters(secret, null, otherInfo.GetEncoded(Asn1Encodable.Der)));
+            var kek = new byte[32];
+            hkdf.GenerateBytes(kek, 0, kek.Length);
+            var unwrap = new Org.BouncyCastle.Crypto.Engines.AesWrapEngine();
+            unwrap.Init(false, new KeyParameter(kek));
+            return unwrap.Unwrap(recipient.EncryptedKey.GetOctets(), 0, recipient.EncryptedKey.GetOctets().Length);
+        }
+
+        public void Dispose()
+        {
+            Certificate.Dispose();
+        }
+
+        public static MlKemMember Create(bool hybrid = false)
+        {
+            var random = new SecureRandom();
+            var kemPair = new MLKemKeyPairGenerator();
+            kemPair.Init(new MLKemKeyGenerationParameters(random, MLKemParameters.ml_kem_768));
+            var kem = kemPair.GenerateKeyPair();
+            var kemPublic = ((MLKemPublicKeyParameters)kem.Public).GetEncoded();
+
+            byte[] raw = kemPublic;
+            X25519PrivateKeyParameters? x25519 = null;
+            string algorithm = IdMlKem768;
+            if (hybrid)
+            {
+                var generator = new X25519KeyPairGenerator();
+                generator.Init(new Org.BouncyCastle.Crypto.KeyGenerationParameters(random, 255));
+                var pair = generator.GenerateKeyPair();
+                x25519 = (X25519PrivateKeyParameters)pair.Private;
+                raw = [.. kemPublic, .. ((X25519PublicKeyParameters)pair.Public).GetEncoded()];
+                algorithm = IdHybrid;
+            }
+
+            return new MlKemMember(CertificateFor(algorithm, raw), (MLKemPrivateKeyParameters)kem.Private, x25519);
+        }
+
+        // A CA-signed leaf whose SubjectPublicKeyInfo carries the RAW key bytes (RFC 9935 / the composite draft), the
+        // X25519 member's own shape — a key-agreement/KEM-only key cannot sign its certificate.
+        private static X509Certificate2 CertificateFor(string algorithm, byte[] raw)
+        {
+            var random = new SecureRandom();
+            var caKey = new RsaKeyPairGenerator();
+            caKey.Init(new RsaKeyGenerationParameters(BigInteger.ValueOf(0x10001), random, 2048, 25));
+            var caPair = caKey.GenerateKeyPair();
+            var caName = new X509Name("CN=Test ML-KEM CA");
+            var caCertificate = SelfSigned(caName, caPair);
+
+            var leaf = new Org.BouncyCastle.X509.X509V3CertificateGenerator();
+            leaf.SetSerialNumber(BigInteger.ValueOf(2));
+            leaf.SetIssuerDN(caCertificate.SubjectDN);
+            leaf.SetSubjectDN(new X509Name("CN=Test ML-KEM member"));
+            leaf.SetNotBefore(DateTime.UtcNow.AddDays(-1));
+            leaf.SetNotAfter(DateTime.UtcNow.AddYears(1));
+            leaf.SetSubjectPublicKeyInfo(new SubjectPublicKeyInfo(
+                new AlgorithmIdentifier(new DerObjectIdentifier(algorithm)),
+                new DerBitString(raw)));
+            var certificate = leaf.Generate(new Org.BouncyCastle.Crypto.Operators.Asn1SignatureFactory("SHA256withRSA", caPair.Private));
+            return X509CertificateLoader.LoadCertificate(certificate.GetEncoded());
+        }
+
+        private static Org.BouncyCastle.X509.X509Certificate SelfSigned(X509Name name, Org.BouncyCastle.Crypto.AsymmetricCipherKeyPair pair)
+        {
+            var generator = new Org.BouncyCastle.X509.X509V3CertificateGenerator();
+            generator.SetSerialNumber(BigInteger.ValueOf(1));
+            generator.SetIssuerDN(name);
+            generator.SetSubjectDN(name);
+            generator.SetNotBefore(DateTime.UtcNow.AddDays(-2));
+            generator.SetNotAfter(DateTime.UtcNow.AddYears(2));
+            generator.SetPublicKey(pair.Public);
+            generator.AddExtension(X509Extensions.BasicConstraints, true, new BasicConstraints(true));
+            return generator.Generate(new Org.BouncyCastle.Crypto.Operators.Asn1SignatureFactory("SHA256withRSA", pair.Private));
+        }
+    }
+}
