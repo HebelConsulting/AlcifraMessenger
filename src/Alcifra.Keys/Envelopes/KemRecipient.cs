@@ -100,7 +100,7 @@ internal sealed class KemRecipient
 
         var info = other.ReadSequence();
         info.ReadInteger();   // version, always 0
-        if (!AddressedTo(info.ReadEncodedValue(), certificate))
+        if (!RecipientIdentifierMatch.Matches(info.ReadEncodedValue().Span, certificate))
         {
             return null;
         }
@@ -128,25 +128,4 @@ internal sealed class KemRecipient
         return new KemRecipient(kemOid, ciphertext, wrapAlgorithm, kekLength, encryptedKey);
     }
 
-    // RecipientIdentifier ::= CHOICE { issuerAndSerialNumber, subjectKeyIdentifier [0] IMPLICIT }.
-    private static bool AddressedTo(ReadOnlyMemory<byte> rid, X509Certificate2 certificate)
-    {
-        var reader = new AsnReader(rid, AsnEncodingRules.BER);
-        var tag = reader.PeekTag();
-        if (tag.TagClass == TagClass.ContextSpecific && tag.TagValue == 0)
-        {
-            var ski = reader.ReadOctetString(new Asn1Tag(TagClass.ContextSpecific, 0));
-            return certificate.Extensions.OfType<X509SubjectKeyIdentifierExtension>().FirstOrDefault() is { } extension
-                && extension.SubjectKeyIdentifierBytes.Span.SequenceEqual(ski);
-        }
-
-        var issuerAndSerial = reader.ReadSequence();
-        var issuer = issuerAndSerial.ReadEncodedValue();
-        var serial = issuerAndSerial.ReadIntegerBytes();
-        return issuer.Span.SequenceEqual(certificate.IssuerName.RawData)
-            && string.Equals(
-                Convert.ToHexString(serial.Span).TrimStart('0'),
-                certificate.SerialNumber.TrimStart('0'),
-                StringComparison.OrdinalIgnoreCase);
-    }
 }

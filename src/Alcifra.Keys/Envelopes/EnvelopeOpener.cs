@@ -70,7 +70,11 @@ public static class EnvelopeOpener
         }
         catch (CryptographicException e)
         {
-            throw new EnvelopeException("the file is not a CMS envelope", e);
+            // The platform refuses an envelope that also carries an OtherRecipientInfo (measured, core #2623): a CARD
+            // reader of a mixed KEM+card envelope still has to open its own recipient, so the standard arms are read
+            // from the raw DER instead. When that path does not recognise the envelope either, the original refusal
+            // stands.
+            return OpenRaw(envelope, key) ?? throw new EnvelopeException("the file is not a CMS envelope", e);
         }
 
         var index = RecipientIndexOf(cms, certificate);
@@ -134,6 +138,106 @@ public static class EnvelopeOpener
         aes.Key = contentKey;
         var encrypted = EncryptedContent(envelope);
         return new OpenedEnvelope(aes.DecryptCbc(encrypted, iv), scheme, key.Certificate.Subject);
+    }
+
+    /// <summary>
+    /// Opens the envelope without the platform: every recipient arm read raw (BC's typed ASN.1 — it parses the
+    /// OtherRecipientInfo arm the platform refuses), the platform-arm private operations the same as ever — RSA key
+    /// transport through the key, elliptic-curve agreement through <see cref="KeyAgreement"/>.
+    /// </summary>
+    /// <returns>The opened envelope; null when this envelope names no recipient of this key.</returns>
+    private static OpenedEnvelope? OpenRaw(byte[] envelope, IEnvelopeKey key)
+    {
+        Org.BouncyCastle.Asn1.Cms.EnvelopedData enveloped;
+        try
+        {
+            enveloped = Org.BouncyCastle.Asn1.Cms.EnvelopedData.GetInstance(
+                Org.BouncyCastle.Asn1.Cms.ContentInfo.GetInstance(Org.BouncyCastle.Asn1.Asn1Object.FromByteArray(envelope)).Content);
+        }
+        catch (Exception e) when (e is Org.BouncyCastle.Asn1.Asn1Exception or InvalidCastException or ArgumentException)
+        {
+            return null;
+        }
+
+        var certificate = key.Certificate;
+        var recipients = enveloped.RecipientInfos;
+        for (var i = 0; i < recipients.Count; i++)
+        {
+            var arm = Org.BouncyCastle.Asn1.Cms.RecipientInfo.GetInstance(recipients[i]);
+            if (arm.Info is Org.BouncyCastle.Asn1.Cms.KeyTransRecipientInfo transport)
+            {
+                if (!RecipientIdentifierMatch.Matches(transport.RecipientIdentifier.ToAsn1Object().GetEncoded(Org.BouncyCastle.Asn1.Asn1Encodable.Der), certificate))
+                {
+                    continue;
+                }
+
+                key.Unlock();
+                var contentKey = key.Decrypt(transport.EncryptedKey.GetOctets(), PaddingOf(transport.KeyEncryptionAlgorithm));
+                return DecryptContent(envelope, contentKey, "RSA key transport (raw recipient)", certificate.Subject);
+            }
+
+            if (arm.Info is Org.BouncyCastle.Asn1.Cms.KeyAgreeRecipientInfo agreement)
+            {
+                foreach (var encrypted in agreement.RecipientEncryptedKeys)
+                {
+                    var rek = Org.BouncyCastle.Asn1.Cms.RecipientEncryptedKey.GetInstance(encrypted);
+
+                    // KeyAgreeRecipientIdentifier's two forms: issuer and serial number, or a RecipientKeyIdentifier
+                    // whose subjectKeyIdentifier is compared directly (its SEQUENCE is not the [0] rid form).
+                    var mine = rek.Identifier.IssuerAndSerialNumber is { } issuerSerial
+                        ? RecipientIdentifierMatch.Matches(
+                            issuerSerial.ToAsn1Object().GetEncoded(Org.BouncyCastle.Asn1.Asn1Encodable.Der), certificate)
+                        : certificate.Extensions.OfType<X509SubjectKeyIdentifierExtension>().FirstOrDefault() is { } ski
+                            && rek.Identifier.RKeyID is { } rkeyId
+                            && ski.SubjectKeyIdentifierBytes.Span.SequenceEqual(rkeyId.SubjectKeyIdentifier.GetOctets());
+                    if (!mine)
+                    {
+                        continue;
+                    }
+
+                    key.Unlock();
+                    var contentKey = KeyAgreement.ContentKey(envelope, i, rek.EncryptedKey.GetOctets(), key.Agree);
+                    return DecryptContent(envelope, contentKey, AgreementScheme(key), certificate.Subject);
+                }
+            }
+
+            // ktri/kari arms of other recipients, and kekri/pwri/ori arms: not this key's.
+        }
+
+        return null;
+    }
+
+    // The scheme label OpenKeyAgreement uses, by the key's certificate.
+    private static string AgreementScheme(IEnvelopeKey key)
+    {
+        if (key.Certificate.PublicKey.Oid.Value == KeyAgreement.X25519CertificateOid)
+        {
+            return "EC key agreement (X25519)";
+        }
+
+        using var publicKey = key.Certificate.GetECDiffieHellmanPublicKey();
+        return publicKey is null ? "EC key agreement" : $"EC key agreement (P-{publicKey.KeySize})";
+    }
+
+    private static RSAEncryptionPadding PaddingOf(Org.BouncyCastle.Asn1.X509.AlgorithmIdentifier algorithm) => algorithm.Algorithm.Id switch
+    {
+        "1.2.840.113549.1.1.1" => RSAEncryptionPadding.Pkcs1,
+        "1.2.840.113549.1.1.7" => RSAEncryptionPadding.OaepSHA1,
+        var other => throw new EnvelopeException($"the key transport {other} is not supported"),
+    };
+
+    // The content, once the content key is known: AES-256-CBC, the IV from the algorithm parameters.
+    private static OpenedEnvelope DecryptContent(byte[] envelope, byte[] contentKey, string scheme, string subject)
+    {
+        var (cipherOid, iv) = KeyAgreement.ReadContentCipher(envelope);
+        if (cipherOid != AesCbcOid)
+        {
+            throw new EnvelopeException($"its content cipher {cipherOid} is not supported");
+        }
+
+        using var aes = Aes.Create();
+        aes.Key = contentKey;
+        return new OpenedEnvelope(aes.DecryptCbc(EncryptedContent(envelope), iv), scheme, subject);
     }
 
     // The KEM profiles pinned by ADR 1139: RFC 9935's pure ML-KEM-768, and the composite draft's MLKEM768-X25519.
