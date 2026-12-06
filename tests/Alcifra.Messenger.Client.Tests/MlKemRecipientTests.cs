@@ -76,6 +76,30 @@ public sealed class MlKemRecipientTests
         Assert.Equal(key, member.Open(wrapped));
     }
 
+    [Fact]
+    public void The_librarys_opener_opens_the_pure_recipient()
+    {
+        using var member = MlKemMember.Create();
+        var key = ConversationKeys.NewKey();
+
+        var opened = EnvelopeOpener.Open(ConversationKeys.SealTo(key, [member.Certificate]), member);
+
+        Assert.Equal(key, opened.Content);
+        Assert.Equal("ML-KEM-768 (RFC 9629)", opened.Scheme);
+    }
+
+    [Fact]
+    public void The_librarys_opener_opens_the_hybrid_recipient()
+    {
+        using var member = MlKemMember.Create(hybrid: true);
+        var key = ConversationKeys.NewKey();
+
+        var opened = EnvelopeOpener.Open(ConversationKeys.SealTo(key, [member.Certificate]), member);
+
+        Assert.Equal(key, opened.Content);
+        Assert.StartsWith("composite ML-KEM768-X25519", opened.Scheme);
+    }
+
     private static KemRecipientInfo KemRecipientOf(byte[] wrapped)
     {
         var contentInfo = ContentInfo.GetInstance(Asn1Object.FromByteArray(wrapped));
@@ -99,7 +123,7 @@ public sealed class MlKemRecipientTests
     }
 
     /// <summary>An ML-KEM "card": the certificate, and the one private operation its recipient needs, in software.</summary>
-    private sealed class MlKemMember : IDisposable
+    private sealed class MlKemMember : IEnvelopeKeyKem, IDisposable
     {
         private readonly MLKemPrivateKeyParameters _private;
         private readonly X25519PrivateKeyParameters? _x25519;
@@ -112,6 +136,35 @@ public sealed class MlKemRecipientTests
         }
 
         public X509Certificate2 Certificate { get; }
+
+        public void Unlock()
+        {
+            // No PIN in software.
+        }
+
+        public byte[] Agree(byte[] originatorPoint) =>
+            throw new NotSupportedException("an ML-KEM key does no key agreement recipient.");
+
+        public byte[] Decrypt(byte[] encryptedKey, System.Security.Cryptography.RSAEncryptionPadding padding) =>
+            throw new NotSupportedException("an ML-KEM key does no key transport.");
+
+        public byte[] Decapsulate(byte[] ciphertext)
+        {
+            var kem = new MLKemDecapsulator(MLKemParameters.ml_kem_768);
+            kem.Init(_private);
+            var secret = new byte[kem.SecretLength];
+            kem.Decapsulate(ciphertext, 0, ciphertext.Length, secret, 0, secret.Length);
+            return secret;
+        }
+
+        public byte[] AgreeX25519(byte[] ephemeralPublicKey)
+        {
+            var agreement = new Org.BouncyCastle.Crypto.Agreement.X25519Agreement();
+            agreement.Init(_x25519 ?? throw new NotSupportedException("this member holds no X25519 key."));
+            var shared = new byte[agreement.AgreementSize];
+            agreement.CalculateAgreement(new X25519PublicKeyParameters(ephemeralPublicKey), shared, 0);
+            return shared;
+        }
 
         /// <summary>Opens the envelope the way the production opener must: decapsulate, derive, unwrap, decrypt.</summary>
         public byte[] Open(byte[] wrapped)

@@ -15,6 +15,9 @@
 
   <ItemGroup>
     <PackageReference Include="System.Security.Cryptography.Pkcs" Version="10.0.13" />
+    <!-- ML-KEM recipients (RFC 9629, core #2623, ADR 1139): the platform has no KEM CMS, and RFC 3394 key unwrap has
+         no in-box implementation; the typed ASN.1 and the unwrap are Bouncy Castle's (MIT). -->
+    <PackageReference Include="BouncyCastle.Cryptography" Version="2.7.0" />
     <None Include="README.md" Pack="true" PackagePath="/" />
     <InternalsVisibleTo Include="Alcifra.Keys.Tests" />
     <!-- The Messenger client tests open keys on the same simulated card, which builds its answers with these helpers. -->
