@@ -52,6 +52,17 @@ public static class EnvelopeOpener
     {
         ArgumentNullException.ThrowIfNull(key);
         var certificate = key.Certificate;
+
+        // RFC 9629 (core #2623, ADR 1139): a KEM recipient travels in the OtherRecipientInfo arm — which the platform's
+        // EnvelopedCms REFUSES TO DECODE at all (measured: an RSA+ORI envelope throws before any recipient is read), so
+        // the KEM arm is looked for FIRST, before the platform is asked anything. Only a key that can do the KEM
+        // operation takes it.
+        if (key is IEnvelopeKeyKem kemKey && KemRecipient.Find(envelope, certificate) is { } kem)
+        {
+            key.Unlock();
+            return OpenKem(envelope, kem, kemKey, certificate);
+        }
+
         var cms = new EnvelopedCms();
         try
         {
@@ -123,6 +134,77 @@ public static class EnvelopeOpener
         aes.Key = contentKey;
         var encrypted = EncryptedContent(envelope);
         return new OpenedEnvelope(aes.DecryptCbc(encrypted, iv), scheme, key.Certificate.Subject);
+    }
+
+    // The KEM profiles pinned by ADR 1139: RFC 9935's pure ML-KEM-768, and the composite draft's MLKEM768-X25519.
+    private const string MlKem768Oid = "2.16.840.1.101.3.4.4.2";
+    private const string CompositeMlKem768X25519Oid = "1.3.6.1.5.5.7.6.58";
+    private const int MlKem768CiphertextLength = 1088;
+
+    /// <summary>The composite draft's combiner label: six raw bytes, not ASCII.</summary>
+    private static readonly byte[] HybridLabel = [0x5c, 0x2e, 0x2f, 0x2f, 0x5e, 0x5c];
+
+    // RFC 9629 §5: IKM is the KEM secret, info is the DER of CMSORIforKEMOtherInfo (the wrap algorithm as the envelope
+    // wrote it, and kekLength; our sealer writes no ukm, and an envelope that carries one is refused below), and the
+    // OKM is exactly the KEK.
+    private static OpenedEnvelope OpenKem(byte[] envelope, KemRecipient kem, IEnvelopeKeyKem key, X509Certificate2 certificate)
+    {
+        var (secret, scheme) = kem.KemOid switch
+        {
+            MlKem768Oid => (key.Decapsulate(kem.Ciphertext), "ML-KEM-768 (RFC 9629)"),
+            CompositeMlKem768X25519Oid when kem.Ciphertext.Length == MlKem768CiphertextLength + 32
+                => (HybridSecret(kem, key, certificate), "composite ML-KEM768-X25519 (draft-ietf-lamps-pq-composite-kem)"),
+            var other => throw new EnvelopeException($"its KEM algorithm {other} is not supported"),
+        };
+
+        var info = new Org.BouncyCastle.Asn1.DerSequence(
+            Org.BouncyCastle.Asn1.Asn1Object.FromByteArray(kem.WrapAlgorithm),
+            Org.BouncyCastle.Asn1.DerInteger.ValueOf(kem.KekLength));
+        var hkdf = new Org.BouncyCastle.Crypto.Generators.HkdfBytesGenerator(new Org.BouncyCastle.Crypto.Digests.Sha256Digest());
+        hkdf.Init(new Org.BouncyCastle.Crypto.Parameters.HkdfParameters(secret, null, info.GetEncoded(Org.BouncyCastle.Asn1.Asn1Encodable.Der)));
+        var kek = new byte[kem.KekLength];
+        hkdf.GenerateBytes(kek, 0, kek.Length);
+
+        var unwrap = new Org.BouncyCastle.Crypto.Engines.AesWrapEngine();
+        unwrap.Init(false, new Org.BouncyCastle.Crypto.Parameters.KeyParameter(kek));
+        byte[] contentKey;
+        try
+        {
+            contentKey = unwrap.Unwrap(kem.EncryptedKey, 0, kem.EncryptedKey.Length);
+        }
+        catch (Org.BouncyCastle.Crypto.InvalidCipherTextException e)
+        {
+            throw new EnvelopeException("the content key did not unwrap with this key", e);
+        }
+
+        var (cipherOid, iv) = KeyAgreement.ReadContentCipher(envelope);
+        if (cipherOid != AesCbcOid)
+        {
+            throw new EnvelopeException($"its content cipher {cipherOid} is not supported");
+        }
+
+        using var aes = Aes.Create();
+        aes.Key = contentKey;
+        return new OpenedEnvelope(aes.DecryptCbc(EncryptedContent(envelope), iv), scheme, certificate.Subject);
+    }
+
+    // The composite draft's combiner: SHA3-256(mlkemSS || x25519SS || ephemeralPK || recipientPK || label).
+    private static byte[] HybridSecret(KemRecipient kem, IEnvelopeKeyKem key, X509Certificate2 certificate)
+    {
+        var mlKemSecret = key.Decapsulate(kem.Ciphertext[..MlKem768CiphertextLength]);
+        var x25519Secret = key.AgreeX25519(kem.Ciphertext[MlKem768CiphertextLength..]);
+
+        // The recipient's X25519 half: the last 32 raw octets of the composite key in the certificate's SPKI.
+        var recipientKey = certificate.PublicKey.EncodedKeyValue.RawData;
+        var combiner = new Org.BouncyCastle.Crypto.Digests.Sha3Digest(256);
+        combiner.BlockUpdate(mlKemSecret, 0, mlKemSecret.Length);
+        combiner.BlockUpdate(x25519Secret, 0, x25519Secret.Length);
+        combiner.BlockUpdate(kem.Ciphertext, MlKem768CiphertextLength, 32);
+        combiner.BlockUpdate(recipientKey, recipientKey.Length - 32, 32);
+        combiner.BlockUpdate(HybridLabel, 0, HybridLabel.Length);
+        var secret = new byte[32];
+        combiner.DoFinal(secret, 0);
+        return secret;
     }
 
     /// <summary>The encrypted content octets, read raw (the platform hides them until it decrypts).</summary>
