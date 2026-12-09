@@ -35,10 +35,10 @@ public static class EnvelopeSealer
                 // X25519-only reader receives nothing otherwise.
                 generator.AddRecipientInfoGenerator(new X25519RecipientInfoGenerator(recipient));
             }
-            else if (MlKemRecipients.IsMlKem(certificate) || MlKemRecipients.IsMlKemHybrid(certificate))
+            else if (MlKemRecipients.IsMlKem(certificate) || MlKemRecipients.IsMlKemHybrid(certificate) || MlKemRecipients.IsMlKemP256(certificate))
             {
                 // RFC 9629 (core #2623, ADR 1139): a KEM recipient, as OtherRecipientInfo — no CMS library generator
-                // has one; pure ML-KEM-768 and the composite MLKEM768-X25519 key both take this arm.
+                // has one; pure ML-KEM-768 and both composites (MLKEM768-X25519, MLKEM768-ECDH-P256) take this arm.
                 generator.AddRecipientInfoGenerator(new MlKemRecipientInfoGenerator(recipient));
             }
             else if (recipient.GetPublicKey() is Org.BouncyCastle.Crypto.Parameters.ECPublicKeyParameters ec)

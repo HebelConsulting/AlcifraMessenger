@@ -21,6 +21,7 @@ public sealed class MlKemRecipientTests
     private const string IdOriKem = "1.2.840.113549.1.9.16.13.3";
     private const string IdMlKem768 = "2.16.840.1.101.3.4.4.2";
     private const string IdHybrid = "1.3.6.1.5.5.7.6.58";
+    private const string IdP256 = "1.3.6.1.5.5.7.6.59";
     private const string IdHkdfSha256 = "1.2.840.113549.1.9.16.3.28";
     private const string IdAes256Wrap = "2.16.840.1.101.3.4.1.45";
 
@@ -56,6 +57,51 @@ public sealed class MlKemRecipientTests
         Assert.Equal(IdHybrid, kemRi.Kem.Algorithm.Id);
         Assert.Equal(1120, kemRi.Kemct.GetOctets().Length);   // ML-KEM ct || ephemeral X25519 key
         Assert.Equal(key, member.Open(wrapped));
+    }
+
+    [Fact]
+    public void The_P256_composite_reader_opens_with_the_drafts_combiner_through_the_production_opener()
+    {
+        using var member = MlKemMember.Create(p256: true);
+        var key = ConversationKeys.NewKey();
+
+        var wrapped = ConversationKeys.SealTo(key, [member.Certificate]);
+
+        var kemRi = KemRecipientOf(wrapped);
+        Assert.Equal(IdP256, kemRi.Kem.Algorithm.Id);
+        Assert.Equal(1153, kemRi.Kemct.GetOctets().Length);   // ML-KEM ct || ephemeral P-256 point (uncompressed)
+
+        // Both the replicated recipe and the REAL opener (Alcifra.Keys) reach the same content key.
+        Assert.Equal(key, member.Open(wrapped));
+        Assert.Equal(key, EnvelopeOpener.Open(wrapped, member).Content);
+    }
+
+    [Fact]
+    public void A_key_without_a_P256_half_refuses_the_P256_recipient_by_name()
+    {
+        using var member = MlKemMember.Create(p256: true);
+        var wrapped = ConversationKeys.SealTo(ConversationKeys.NewKey(), [member.Certificate]);
+
+        var withoutHalf = new KemWithoutP256(member);
+        var refused = Assert.Throws<EnvelopeException>(() => EnvelopeOpener.Open(wrapped, withoutHalf));
+        Assert.Contains("P-256 half", refused.Message);
+    }
+
+    /// <summary>An ML-KEM holder that does NOT offer <see cref="IEnvelopeKeyP256"/> — the refusal this pins.</summary>
+    private sealed class KemWithoutP256(MlKemMember inner) : IEnvelopeKeyKem
+    {
+        public System.Security.Cryptography.X509Certificates.X509Certificate2 Certificate => inner.Certificate;
+
+        public void Unlock() => inner.Unlock();
+
+        public byte[] Decapsulate(byte[] ciphertext) => inner.Decapsulate(ciphertext);
+
+        public byte[] AgreeX25519(byte[] ephemeralPublicKey) => throw new NotSupportedException();
+
+        public byte[] Agree(byte[] originatorPoint) => throw new NotSupportedException();
+
+        public byte[] Decrypt(byte[] encryptedKey, System.Security.Cryptography.RSAEncryptionPadding padding) =>
+            throw new NotSupportedException();
     }
 
     [Fact]
@@ -168,16 +214,19 @@ public sealed class MlKemRecipientTests
     }
 
     /// <summary>An ML-KEM "card": the certificate, and the one private operation its recipient needs, in software.</summary>
-    private sealed class MlKemMember : IEnvelopeKeyKem, IDisposable
+    private sealed class MlKemMember : IEnvelopeKeyKem, IEnvelopeKeyP256, IDisposable
     {
         private readonly MLKemPrivateKeyParameters _private;
         private readonly X25519PrivateKeyParameters? _x25519;
+        private readonly Org.BouncyCastle.Crypto.Parameters.ECPrivateKeyParameters? _p256;
 
-        private MlKemMember(X509Certificate2 certificate, MLKemPrivateKeyParameters @private, X25519PrivateKeyParameters? x25519)
+        private MlKemMember(X509Certificate2 certificate, MLKemPrivateKeyParameters @private,
+            X25519PrivateKeyParameters? x25519, Org.BouncyCastle.Crypto.Parameters.ECPrivateKeyParameters? p256 = null)
         {
             Certificate = certificate;
             _private = @private;
             _x25519 = x25519;
+            _p256 = p256;
         }
 
         public X509Certificate2 Certificate { get; }
@@ -211,6 +260,19 @@ public sealed class MlKemRecipientTests
             return shared;
         }
 
+        public byte[] AgreeP256(byte[] ephemeralPoint)
+        {
+            var key = _p256 ?? throw new NotSupportedException("this member holds no P-256 key.");
+            var agreement = new Org.BouncyCastle.Crypto.Agreement.ECDHBasicAgreement();
+            agreement.Init(key);
+            var shared = agreement.CalculateAgreement(new ECPublicKeyParameters(
+                key.Parameters.Curve.DecodePoint(ephemeralPoint), key.Parameters));
+            var raw = shared.ToByteArrayUnsigned();
+            var fixed32 = new byte[32];
+            raw.CopyTo(fixed32, 32 - raw.Length);
+            return fixed32;
+        }
+
         /// <summary>Opens the envelope the way the production opener must: decapsulate, derive, unwrap, decrypt.</summary>
         public byte[] Open(byte[] wrapped)
         {
@@ -230,7 +292,7 @@ public sealed class MlKemRecipientTests
             var ciphertext = recipient.Kemct.GetOctets();
             var kem = new MLKemDecapsulator(MLKemParameters.ml_kem_768);
             kem.Init(_private);
-            if (_x25519 is null)
+            if (_x25519 is null && _p256 is null)
             {
                 var secret = new byte[kem.SecretLength];
                 kem.Decapsulate(ciphertext, 0, ciphertext.Length, secret, 0, secret.Length);
@@ -238,6 +300,25 @@ public sealed class MlKemRecipientTests
             }
 
             var mlKemSecret = new byte[kem.SecretLength];
+            if (_p256 is not null)
+            {
+                kem.Decapsulate(ciphertext, 0, 1088, mlKemSecret, 0, mlKemSecret.Length);
+                var ecdhSecret = AgreeP256(ciphertext[1088..]);
+                var combinerP = new Org.BouncyCastle.Crypto.Digests.Sha3Digest(256);
+                combinerP.BlockUpdate(mlKemSecret, 0, mlKemSecret.Length);
+                combinerP.BlockUpdate(ecdhSecret, 0, ecdhSecret.Length);
+                combinerP.BlockUpdate(ciphertext, 1088, 65);
+                var bcP = new Org.BouncyCastle.X509.X509CertificateParser().ReadCertificate(Certificate.RawData);
+                var spkiP = TbsCertificateStructure.GetInstance(Asn1Sequence.GetInstance(Asn1Object.FromByteArray(bcP.GetEncoded()))[0])
+                    .SubjectPublicKeyInfo.PublicKey.GetBytes();
+                combinerP.BlockUpdate(spkiP, spkiP.Length - 65, 65);
+                var labelP = System.Text.Encoding.ASCII.GetBytes("MLKEM768-P256");
+                combinerP.BlockUpdate(labelP, 0, labelP.Length);
+                var secretP = new byte[32];
+                combinerP.DoFinal(secretP, 0);
+                return Unwrap(recipient, secretP);
+            }
+
             kem.Decapsulate(ciphertext, 0, 1088, mlKemSecret, 0, mlKemSecret.Length);
             var ephemeral = new X25519PublicKeyParameters(ciphertext, 1088);
             var agreement = new Org.BouncyCastle.Crypto.Agreement.X25519Agreement();
@@ -277,7 +358,7 @@ public sealed class MlKemRecipientTests
             Certificate.Dispose();
         }
 
-        public static MlKemMember Create(bool hybrid = false)
+        public static MlKemMember Create(bool hybrid = false, bool p256 = false)
         {
             var random = new SecureRandom();
             var kemPair = new MLKemKeyPairGenerator();
@@ -287,6 +368,7 @@ public sealed class MlKemRecipientTests
 
             byte[] raw = kemPublic;
             X25519PrivateKeyParameters? x25519 = null;
+            Org.BouncyCastle.Crypto.Parameters.ECPrivateKeyParameters? p256Key = null;
             string algorithm = IdMlKem768;
             if (hybrid)
             {
@@ -297,8 +379,19 @@ public sealed class MlKemRecipientTests
                 raw = [.. kemPublic, .. ((X25519PublicKeyParameters)pair.Public).GetEncoded()];
                 algorithm = IdHybrid;
             }
+            else if (p256)
+            {
+                var curve = Org.BouncyCastle.Asn1.Sec.SecNamedCurves.GetByName("secp256r1");
+                var domain = new Org.BouncyCastle.Crypto.Parameters.ECDomainParameters(curve.Curve, curve.G, curve.N, curve.H);
+                var generator = new ECKeyPairGenerator();
+                generator.Init(new Org.BouncyCastle.Crypto.Parameters.ECKeyGenerationParameters(domain, random));
+                var pair = generator.GenerateKeyPair();
+                p256Key = (Org.BouncyCastle.Crypto.Parameters.ECPrivateKeyParameters)pair.Private;
+                raw = [.. kemPublic, .. ((ECPublicKeyParameters)pair.Public).Q.GetEncoded(false)];
+                algorithm = IdP256;
+            }
 
-            return new MlKemMember(CertificateFor(algorithm, raw), (MLKemPrivateKeyParameters)kem.Private, x25519);
+            return new MlKemMember(CertificateFor(algorithm, raw), (MLKemPrivateKeyParameters)kem.Private, x25519, p256Key);
         }
 
         // A CA-signed leaf whose SubjectPublicKeyInfo carries the RAW key bytes (RFC 9935 / the composite draft), the
