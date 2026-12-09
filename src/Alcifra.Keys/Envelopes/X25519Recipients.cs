@@ -9,7 +9,7 @@ using Org.BouncyCastle.Crypto.Generators;
 using Org.BouncyCastle.Crypto.Parameters;
 using Org.BouncyCastle.Security;
 
-namespace Alcifra.Messenger.Client;
+namespace Alcifra.Keys.Envelopes;
 
 /// <summary>
 /// X25519 recipients for CMS envelopes (core #1905, RFC 8418): a reader whose only key is an X25519 key in a PIV key's

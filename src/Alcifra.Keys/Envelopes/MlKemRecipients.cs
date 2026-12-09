@@ -12,7 +12,7 @@ using Org.BouncyCastle.Crypto.Kems;
 using Org.BouncyCastle.Crypto.Parameters;
 using Org.BouncyCastle.Security;
 
-namespace Alcifra.Messenger.Client;
+namespace Alcifra.Keys.Envelopes;
 
 /// <summary>
 /// ML-KEM recipients for CMS envelopes (core #2623, ADR 1139): a reader whose certificate carries a post-quantum KEM
