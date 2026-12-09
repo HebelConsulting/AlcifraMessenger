@@ -240,13 +240,19 @@ public static class EnvelopeOpener
         return new OpenedEnvelope(aes.DecryptCbc(EncryptedContent(envelope), iv), scheme, subject);
     }
 
-    // The KEM profiles pinned by ADR 1139: RFC 9935's pure ML-KEM-768, and the composite draft's MLKEM768-X25519.
+    // The KEM profiles pinned by ADR 1139 / #2710: RFC 9935's pure ML-KEM-768, and the composite draft's
+    // MLKEM768-X25519 and MLKEM768-ECDH-P256.
     private const string MlKem768Oid = "2.16.840.1.101.3.4.4.2";
     private const string CompositeMlKem768X25519Oid = "1.3.6.1.5.5.7.6.58";
+    private const string CompositeMlKem768P256Oid = "1.3.6.1.5.5.7.6.59";
     private const int MlKem768CiphertextLength = 1088;
+    private const int P256PointLength = 65;
 
-    /// <summary>The composite draft's combiner label: six raw bytes, not ASCII.</summary>
+    /// <summary>The composite draft's X25519 combiner label: six raw bytes, not ASCII.</summary>
     private static readonly byte[] HybridLabel = [0x5c, 0x2e, 0x2f, 0x2f, 0x5e, 0x5c];
+
+    /// <summary>The composite draft's P-256 combiner label: the ASCII name (its table's spelling).</summary>
+    private static readonly byte[] P256Label = "MLKEM768-P256"u8.ToArray();
 
     // RFC 9629 §5: IKM is the KEM secret, info is the DER of CMSORIforKEMOtherInfo (the wrap algorithm as the envelope
     // wrote it, and kekLength; our sealer writes no ukm, and an envelope that carries one is refused below), and the
@@ -258,6 +264,8 @@ public static class EnvelopeOpener
             MlKem768Oid => (key.Decapsulate(kem.Ciphertext), "ML-KEM-768 (RFC 9629)"),
             CompositeMlKem768X25519Oid when kem.Ciphertext.Length == MlKem768CiphertextLength + 32
                 => (HybridSecret(kem, key, certificate), "composite ML-KEM768-X25519 (draft-ietf-lamps-pq-composite-kem)"),
+            CompositeMlKem768P256Oid when kem.Ciphertext.Length == MlKem768CiphertextLength + P256PointLength
+                => (P256Secret(kem, key, certificate), "composite ML-KEM768-ECDH-P256 (draft-ietf-lamps-pq-composite-kem)"),
             var other => throw new EnvelopeException($"its KEM algorithm {other} is not supported"),
         };
 
@@ -306,6 +314,31 @@ public static class EnvelopeOpener
         combiner.BlockUpdate(kem.Ciphertext, MlKem768CiphertextLength, 32);
         combiner.BlockUpdate(recipientKey, recipientKey.Length - 32, 32);
         combiner.BlockUpdate(HybridLabel, 0, HybridLabel.Length);
+        var secret = new byte[32];
+        combiner.DoFinal(secret, 0);
+        return secret;
+    }
+
+    // The composite draft's P-256 combiner: SHA3-256(mlkemSS || ecdhSS || ephemeralPK || recipientPK || label), the
+    // P-256 halves as uncompressed points. A key that offers no P-256 half refuses by name instead of failing at use.
+    private static byte[] P256Secret(KemRecipient kem, IEnvelopeKeyKem key, X509Certificate2 certificate)
+    {
+        if (key is not IEnvelopeKeyP256 p256)
+        {
+            throw new EnvelopeException("its key cannot answer the P-256 half of this composite recipient");
+        }
+
+        var mlKemSecret = key.Decapsulate(kem.Ciphertext[..MlKem768CiphertextLength]);
+        var ecdhSecret = p256.AgreeP256(kem.Ciphertext[MlKem768CiphertextLength..]);
+
+        // The recipient's P-256 half: the last 65 raw octets of the composite key in the certificate's SPKI.
+        var recipientKey = certificate.PublicKey.EncodedKeyValue.RawData;
+        var combiner = new Org.BouncyCastle.Crypto.Digests.Sha3Digest(256);
+        combiner.BlockUpdate(mlKemSecret, 0, mlKemSecret.Length);
+        combiner.BlockUpdate(ecdhSecret, 0, ecdhSecret.Length);
+        combiner.BlockUpdate(kem.Ciphertext, MlKem768CiphertextLength, P256PointLength);
+        combiner.BlockUpdate(recipientKey, recipientKey.Length - P256PointLength, P256PointLength);
+        combiner.BlockUpdate(P256Label, 0, P256Label.Length);
         var secret = new byte[32];
         combiner.DoFinal(secret, 0);
         return secret;
