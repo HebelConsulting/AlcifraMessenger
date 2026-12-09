@@ -82,6 +82,18 @@ public sealed class MessengerModule : IIndustryModule
         new("messenger:people", "/" + Api.PeopleController.Base, "GET"),
     ];
 
+    /// <summary>
+    /// The Messenger's part of an offline copy (#2646 slice 2, ABI 2.6): under <c>messages/</c>, the CALLER's
+    /// conversations exactly as the server holds them — sealed key copies and message ciphertext — so the client opens
+    /// them offline with its own key (core ADR 0931). Run as the module, for the export's caller only.
+    /// </summary>
+    public Func<OfflineExportSectionContext, Task<IReadOnlyList<ModuleOfflineSection>>>? OfflineExportSections =>
+        context => Task.FromResult<IReadOnlyList<ModuleOfflineSection>>(
+        [
+            new ModuleOfflineSection(OfflineTranscripts.Prefix, (writer, cancellationToken) =>
+                context.Services.GetRequiredService<OfflineTranscripts>().WriteAsync(context.CallerUserId, writer, cancellationToken)),
+        ]);
+
     public void ConfigureServices(IServiceCollection services)
     {
         // Scoped: they depend on the read model and the facade, which are per request.
@@ -92,6 +104,7 @@ public sealed class MessengerModule : IIndustryModule
         services.AddScoped<Continuations>();
         services.AddScoped<Preferences>();
         services.AddScoped<Typing>();
+        services.AddScoped<OfflineTranscripts>();   // #2646: the caller's conversations in an offline copy
 
         // One per process: it remembers each sender's last start across requests (#26).
         services.AddSingleton<TypingThrottle>();
