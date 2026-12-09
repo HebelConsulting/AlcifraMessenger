@@ -29,50 +29,8 @@ public static class ConversationKeys
     /// or — for an X25519 certificate — an RFC 8418 recipient with the HKDF-SHA256 scheme and AES-256 key wrap (core
     /// #1905); AES-256-CBC content. The shape the key library's <c>EnvelopeOpener</c> opens.
     /// </summary>
-    public static byte[] SealTo(byte[] key, IReadOnlyList<X509Certificate2> certificates)
-    {
-        if (certificates.Count == 0)
-        {
-            throw new ArgumentException("A key is sealed to at least one certificate.", nameof(certificates));
-        }
-
-        var parser = new Org.BouncyCastle.X509.X509CertificateParser();
-        var generator = new Org.BouncyCastle.Cms.CmsEnvelopedDataGenerator();
-        var random = new Org.BouncyCastle.Security.SecureRandom();
-        foreach (var certificate in certificates)
-        {
-            var recipient = parser.ReadCertificate(certificate.RawData);
-            if (X25519Recipients.IsX25519(certificate))
-            {
-                // RFC 8418 (core #1905): the platform's CMS has no X25519 recipient, so one is built here — an
-                // X25519-only reader receives nothing otherwise.
-                generator.AddRecipientInfoGenerator(new X25519RecipientInfoGenerator(recipient));
-            }
-            else if (MlKemRecipients.IsMlKem(certificate) || MlKemRecipients.IsMlKemHybrid(certificate))
-            {
-                // RFC 9629 (core #2623, ADR 1139): a KEM recipient, as OtherRecipientInfo — no CMS library generator
-                // has one; pure ML-KEM-768 and the composite MLKEM768-X25519 key both take this arm.
-                generator.AddRecipientInfoGenerator(new MlKemRecipientInfoGenerator(recipient));
-            }
-            else if (recipient.GetPublicKey() is Org.BouncyCastle.Crypto.Parameters.ECPublicKeyParameters ec)
-            {
-                var originator = new Org.BouncyCastle.Crypto.Generators.ECKeyPairGenerator();
-                originator.Init(new Org.BouncyCastle.Crypto.Parameters.ECKeyGenerationParameters(ec.Parameters, random));
-                var pair = originator.GenerateKeyPair();
-                generator.AddKeyAgreementRecipient(
-                    Org.BouncyCastle.Cms.CmsEnvelopedGenerator.ECDHSha256Kdf, pair.Private, pair.Public, recipient,
-                    Org.BouncyCastle.Cms.CmsEnvelopedGenerator.Aes256Wrap);
-            }
-            else
-            {
-                generator.AddKeyTransRecipient(recipient);
-            }
-        }
-
-        return generator.Generate(
-            new Org.BouncyCastle.Cms.CmsProcessableByteArray(key),
-            new Org.BouncyCastle.Asn1.DerObjectIdentifier(Org.BouncyCastle.Cms.CmsEnvelopedGenerator.Aes256Cbc)).GetEncoded();
-    }
+    public static byte[] SealTo(byte[] key, IReadOnlyList<X509Certificate2> certificates) =>
+        Alcifra.Keys.Envelopes.EnvelopeSealer.SealTo(key, certificates);
 }
 
 /// <summary>

@@ -4,7 +4,7 @@
     <!-- The Messenger's client side, free of any user interface: the message format, the conversation keys and the key
          ring. Used by the Alcifra app's Messages tile and by the standalone messenger app. -->
     <PackageId>Alcifra.Messenger.Client</PackageId>
-    <Version>0.18.0</Version>
+    <Version>0.19.0</Version>
     <Description>The Alcifra Messenger's client library: end-to-end sealed messages and conversation keys, free of any user interface.</Description>
     <Authors>Hebel Consulting</Authors>
     <PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>
@@ -16,6 +16,11 @@
   <ItemGroup>
     <!-- MIT. The platform's CMS can address RSA recipients only; sealing a key to an elliptic-curve certificate needs this. -->
     <PackageReference Include="BouncyCastle.Cryptography" Version="2.7.0" />
+  </ItemGroup>
+  <ItemGroup>
+    <!-- The shared keys leaf owns the ONE CMS writer (EnvelopeSealer) and its opener (AlcifraPrivate#2710);
+         packed as a package dependency of this one. -->
+    <ProjectReference Include="../Alcifra.Keys/Alcifra.Keys.csproj" />
     <None Include="README.md" Pack="true" PackagePath="/" />
   </ItemGroup>
 
