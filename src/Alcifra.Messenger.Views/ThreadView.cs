@@ -516,7 +516,7 @@ internal sealed class ThreadView : ScreenView
                 FileShownIn.Player => new PlayerPage(content, name, opening.ContentType),
                 _ => new UnshownFilePage(opening, name),
             };
-            FileMenu.Offer(page, Screens.Handoff, opening, content, name);
+            FileMenu.Offer(page, Screens.Handoff, opening, content, name, Screens.Filing);
             await Host.Page.Navigation.PushAsync(page);
         }
         catch (Exception exception) when (exception is not OperationCanceledException)

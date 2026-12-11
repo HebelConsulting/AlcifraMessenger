@@ -18,6 +18,18 @@ public interface IFileHandoff
 }
 
 /// <summary>
+/// Filing an OPENED file into the archive the person is signed in to (#461): the module delivered the bytes, and the
+/// host files them as a document — into the intray, or wherever its own filing offers. Distinct from
+/// <see cref="IFileHandoff"/>: the file does not LEAVE the app, it enters the archive, and it keeps the protection the
+/// archive gives every document. Null where the host has no archive of its own to file into.
+/// </summary>
+public interface IArchiveFiling
+{
+    /// <summary>Files the opened bytes; true when filed (the screen then says so), false when the person cancelled.</summary>
+    Task<bool> FileAsync(byte[] content, string fileName, string contentType, CancellationToken cancellationToken = default);
+}
+
+/// <summary>
 /// The host's document preview (#27), the viewer its own documents open in: a PDF's pages or a plain text, with find and
 /// pinch zoom, drawn from memory — nothing of the file is written to storage.
 /// </summary>
@@ -45,7 +57,7 @@ public interface IFilePreview
 /// shown, and the caller's own typing is still sent.</param>
 public sealed class MessengerScreens(
     ChatSession session, Color accent, IFileHandoff handoff, IFilePreview preview, Action<ContentPage> keepClearOfKeyboard,
-    IMessengerLiveEvents live)
+    IMessengerLiveEvents live, IArchiveFiling? filing = null)
 {
     /// <summary>The caller's conversations: where the Messages tile opens, as on a phone.</summary>
     public Page Conversations() => Conversations(split: false);
@@ -117,6 +129,9 @@ public sealed class MessengerScreens(
     internal Color Accent => accent;
 
     internal IFileHandoff Handoff => handoff;
+
+    /// <summary>The host's archive filing (#461), or null where it has none: the opened file offers Filed to… only then.</summary>
+    internal IArchiveFiling? Filing => filing;
 
     internal IFilePreview Preview => preview;
 
