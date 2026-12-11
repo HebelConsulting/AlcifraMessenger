@@ -148,10 +148,7 @@ public sealed class ChatSession(MessengerApi api, IConversationKeyOpener opener,
         {
             foreach (var member in current.Members)
             {
-                foreach (var pem in (await api.CertificatesAsync(member, cancellationToken)).CertificatesPem)
-                {
-                    certificates.Add(X509Certificate2.CreateFromPem(pem));
-                }
+                certificates.AddRange(await CertificatesOfAsync(member, cancellationToken));
             }
 
             var filed = await api.UploadFileAsync(current, ConversationKeys.SealTo(content, certificates), cancellationToken);
@@ -199,10 +196,7 @@ public sealed class ChatSession(MessengerApi api, IConversationKeyOpener opener,
         {
             foreach (var member in current.Members)
             {
-                foreach (var pem in (await api.CertificatesAsync(member, cancellationToken)).CertificatesPem)
-                {
-                    certificates.Add(X509Certificate2.CreateFromPem(pem));
-                }
+                certificates.AddRange(await CertificatesOfAsync(member, cancellationToken));
             }
 
             var filed = new List<Guid>();
@@ -387,13 +381,7 @@ public sealed class ChatSession(MessengerApi api, IConversationKeyOpener opener,
 
     private async Task<WrappedKey> WrapAsync(byte[] key, Guid userId, Resource holder, CancellationToken cancellationToken)
     {
-        var pems = (await api.CertificatesAsync(holder, cancellationToken)).CertificatesPem;
-        if (pems.Count == 0)
-        {
-            throw new MessengerApiException("MESSENGER_NO_KEY", 409, "A member has no enrolled key.");
-        }
-
-        var certificates = pems.Select(pem => X509Certificate2.CreateFromPem(pem)).ToList();
+        var certificates = await CertificatesOfAsync(holder, cancellationToken);
         try
         {
             return new WrappedKey(userId, ConversationKeys.SealTo(key, certificates));
@@ -402,6 +390,21 @@ public sealed class ChatSession(MessengerApi api, IConversationKeyOpener opener,
         {
             certificates.ForEach(c => c.Dispose());
         }
+    }
+
+    // The certificates a seal addresses for one member, refusing an answer with none: what the registry withholds
+    // (un-attested, revoked or expired) it withholds silently, so a seal built from "whatever each answer holds"
+    // leaves that member — or the sender, sealing their own file — out with no error anywhere. One rule for the
+    // epoch keys and the files alike (Mobile #461 walk, 2026-12-11).
+    private async Task<List<X509Certificate2>> CertificatesOfAsync(Resource holder, CancellationToken cancellationToken)
+    {
+        var pems = (await api.CertificatesAsync(holder, cancellationToken)).CertificatesPem;
+        if (pems.Count == 0)
+        {
+            throw new MessengerApiException("MESSENGER_NO_KEY", 409, "A member has no enrolled key.");
+        }
+
+        return [.. pems.Select(pem => X509Certificate2.CreateFromPem(pem))];
     }
 
     private static readonly JsonSerializerOptions BodyJson = new(JsonSerializerDefaults.Web);
