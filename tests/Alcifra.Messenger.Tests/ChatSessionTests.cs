@@ -96,6 +96,57 @@ public sealed class ChatSessionTests : IAsyncDisposable
         Assert.Equal(photo, await toms.OpenFileAsync(opened.Message));   // sealed to Tom's certificate, opened with his key
     }
 
+    // The sender is a member too: a file is sealed to EVERY member's certificates, the sender's own included, so the
+    // bubble they see in the conversation opens again on their side. Found missing on the phone (Mobile #461 walk,
+    // 2026-12-11): the file the phone itself sent was sealed to the counterpart only, and the sender could not reopen it.
+    [Fact]
+    public async Task The_sender_can_open_the_file_after_sending_it()
+    {
+        var (anna, tom) = (Person("Anna"), Person("Tom"));
+        await _rig.StartAsync();
+        _rig.Caller.UserId = anna;
+        await _rig.Api.DiscoverAsync();
+        var annas = SessionOf(anna);
+        var chat = await annas.StartDirectAsync(await _rig.Api.ConversationsAsync(), Assert.Single((await _rig.Api.PeopleAsync("tom")).Items));
+        var (page, _) = await annas.MessagesAsync(chat);
+        var photo = RandomNumberGenerator.GetBytes(4096);
+
+        await annas.SendFileAsync(chat, page, photo, "harbour.jpg", "image/jpeg", "From my side");
+
+        var forAnna = await AsAsync(anna, chat);
+        var (_, messages) = await annas.MessagesAsync(forAnna);
+        var opened = await annas.OpenAsync(forAnna, Assert.Single(messages));
+        Assert.Equal("From my side", opened.Text);
+        Assert.Equal(photo, await annas.OpenFileAsync(opened.Message));   // the sender's own key opens the sender's own file
+    }
+
+    // What the registry withholds, it withholds silently: a member whose certificate is un-attested, revoked or expired
+    // comes back with NO certificates (the core's CertificateRegistry filters without a word), so collecting "whatever
+    // each member's answer holds" seals the file to the rest and leaves them out — without an error anywhere. The epoch
+    // key already refuses an empty answer (WrapAsync's MESSENGER_NO_KEY); the files must too (Mobile #461 walk finding,
+    // 2026-12-11: the phone's own file came back sealed to the counterpart alone, and nobody was told).
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_file_is_refused_when_a_member_has_no_usable_certificate(bool severalFiles)
+    {
+        var (anna, tom) = (Person("Anna"), Person("Tom"));
+        await _rig.StartAsync();
+        _rig.Caller.UserId = anna;
+        await _rig.Api.DiscoverAsync();
+        var annas = SessionOf(anna);
+        var chat = await annas.StartDirectAsync(await _rig.Api.ConversationsAsync(), Assert.Single((await _rig.Api.PeopleAsync("tom")).Items));
+        var (page, _) = await annas.MessagesAsync(chat);
+        _rig.Archive.Certificates[tom] = [];   // Tom keeps his membership; the registry no longer answers a usable key
+
+        var refusal = await Assert.ThrowsAsync<MessengerApiException>(() => severalFiles
+            ? annas.SendFilesAsync(chat, page, [new(RandomNumberGenerator.GetBytes(64), "a.bin", "application/octet-stream"),
+                new(RandomNumberGenerator.GetBytes(64), "b.bin", "application/octet-stream")])
+            : annas.SendFileAsync(chat, page, RandomNumberGenerator.GetBytes(64), "a.bin", "application/octet-stream"));
+
+        Assert.Equal("MESSENGER_NO_KEY", refusal.Code);
+    }
+
     // The composer's chips (owner decision 2026-10-21): several files and the caption are ONE message, each file sealed to
     // every member; a client that knows one file per message still reads the first file and the caption.
     [Fact]
