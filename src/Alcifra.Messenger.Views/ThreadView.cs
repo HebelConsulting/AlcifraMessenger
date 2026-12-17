@@ -559,7 +559,11 @@ internal sealed class ThreadView : ScreenView
             actions.Add(ViewText.Get("DeleteForEveryone"));
         }
 
-        actions.Add(ViewText.Get("DeleteForMe"));
+        if (row.Message.Offers("hide"))
+        {
+            actions.Add(ViewText.Get("DeleteForMe"));
+        }
+
         if (row.ReadBy.Count > 0)
         {
             actions.Add(ViewText.Get("WhoRead"));

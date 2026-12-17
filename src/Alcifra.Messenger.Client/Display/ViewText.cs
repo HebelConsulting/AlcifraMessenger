@@ -139,6 +139,10 @@ public static class ViewText
         ["OpenWhich"] = ("Which file?", "Welche Datei?", "Quale file?", "¿Qué archivo?"),
         ["NotAvailable"] = ("Messages are not available for you here.", "Nachrichten sind hier für Sie nicht verfügbar.",
             "I messaggi non sono disponibili per te qui.", "Los mensajes no están disponibles para usted aquí."),
+        ["FileNotInCopy"] = ("This file is not in the offline copy.", "Diese Datei ist nicht in der Offline-Kopie.",
+            "Questo file non è nella copia offline.", "Este archivo no está en la copia sin conexión."),
+        ["OfflineDamaged"] = ("The offline messages are damaged.", "Die Offline-Nachrichten sind beschädigt.",
+            "I messaggi offline sono danneggiati.", "Los mensajes sin conexión están dañados."),
     };
 
     /// <summary>The text for <paramref name="key"/> in the current UI language, formatted with <paramref name="args"/>.</summary>

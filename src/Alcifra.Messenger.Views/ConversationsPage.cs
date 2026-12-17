@@ -34,6 +34,7 @@ internal sealed class ConversationsPage : ContentPage
     private IDisposable? _arrivals;   // while in front: an arrival reads the list again (#26)
     private IDisposable? _live;       // while in front: a message event takes the arrival road, not waiting for a push
     private readonly ToolbarItem _preferences;   // the caller's own settings, in the menu while the server offers them
+    private readonly List<ToolbarItem> _actionItems = [];
     private ConversationList? _preferencesFrom;
 
     /// <param name="screens">The Messenger's screens.</param>
@@ -46,10 +47,8 @@ internal sealed class ConversationsPage : ContentPage
         screens.KeepClearOfKeyboard(this);   // the pane's compose field above the keyboard
         Title = ViewText.Get("Messages");
         _list = new ConversationsView(screens, this);
-        foreach (var action in _list.Actions)
-        {
-            ToolbarItems.Add(new ToolbarItem { Text = action.Text, Command = new Command(async () => await action.Act()) });
-        }
+        _list.ActionsChanged += UpdateActions;
+        UpdateActions();
 
         _preferences = new ToolbarItem
         {
@@ -170,6 +169,24 @@ internal sealed class ConversationsPage : ContentPage
         else
         {
             _list.Mark(id);
+        }
+    }
+
+    // The list decides which actions it offers (New chat and New group only while the server advertises them).
+    private void UpdateActions()
+    {
+        foreach (var item in _actionItems)
+        {
+            ToolbarItems.Remove(item);
+        }
+
+        _actionItems.Clear();
+        var index = 0;
+        foreach (var action in _list.Actions)
+        {
+            var item = new ToolbarItem { Text = action.Text, Command = new Command(async () => await action.Act()) };
+            ToolbarItems.Insert(index++, item);
+            _actionItems.Add(item);
         }
     }
 

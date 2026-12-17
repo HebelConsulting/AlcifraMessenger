@@ -98,6 +98,35 @@ public sealed class OfflineTranscriptTests : IDisposable
     }
 
     [Fact]
+    public async Task The_clients_archive_source_reads_the_written_section_back()
+    {
+        As(_tom);
+        var id = await _conversations.OpenDirectAsync(User(_anna), [Key(_anna), Key(_tom)], default);
+        var message = SeedMessage(id, sender: _anna, epoch: 1, sentAt: DateTimeOffset.UtcNow, ciphertext: [9, 9, 9]);
+        await _db.SaveChangesAsync();
+        var writer = await Transcribe(_tom);
+
+        var archive = new Alcifra.Messenger.Client.Offline.MessengerArchive(
+            (path, _) => Task.FromResult(path.StartsWith("messages/", StringComparison.Ordinal)
+                && writer.Entries.TryGetValue(path["messages/".Length..], out var bytes) ? bytes : null),
+            readDocument: null, "tom@x.io");
+
+        Assert.True(await archive.DiscoverAsync());
+        Assert.Equal(_tom, archive.Me);
+        var conversation = Assert.Single((await archive.ConversationsAsync()).Items);
+        Assert.Equal(id, conversation.Id);
+        Assert.Equal(_anna, conversation.CounterpartUserId);
+        Assert.Equal("Anna", conversation.CounterpartName);
+        Assert.Equal(_tom, conversation.MyUserId);
+        Assert.True(conversation.IsReadOnly);
+        Assert.Equal([1], conversation.MyKeys.Select(k => k.Epoch));
+        var read = Assert.Single((await archive.MessagesAsync(conversation)).Items);
+        Assert.Equal(message.Id, read.Id);
+        Assert.Equal(_anna, read.SenderUserId);
+        Assert.Equal([9, 9, 9], read.Ciphertext);
+    }
+
+    [Fact]
     public async Task Nothing_from_before_the_callers_first_epoch_travels()
     {
         // Eve joined at epoch 2: she holds a key from then on, and nothing earlier is hers to carry.
