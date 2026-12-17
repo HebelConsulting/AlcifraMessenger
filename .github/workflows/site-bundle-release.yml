@@ -1,0 +1,47 @@
+# The site bundle carries its release's notes (core #2165, core ADR 1010). The release is created by publish.yml with
+# GitHub's generated body, and its curated notes are written afterwards. So when the release is EDITED, the attached
+# site-bundle.zip is rebuilt from the tag's manual and stamped with the current body, then replaced.
+#
+# A release created or edited with the workflow's own token triggers nothing (GitHub's rule against loops); an edit
+# by a person or a personal token does, which is the edit that writes the notes. Replacing the asset is not an edit,
+# so this does not run again because of itself.
+name: Site bundle notes
+
+on:
+  release:
+    types: [edited]
+
+# One restamp per release at a time: each run uploads the bundle and replaces it, so two overlapping runs race the
+# asset — the clobber removes site-bundle.zip for a moment and the sibling's download finds no match. A queue, not a
+# cancel: the run that waits restamps with the latest body.
+concurrency:
+  group: site-bundle-notes-${{ github.event.release.tag_name }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  restamp:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ github.event.release.tag_name }}
+      - uses: typst-community/setup-typst@48aeee7543d37f01afd1ffb27307dc277387ba13 # v4.3.1
+        with:
+          typst-version: "0.15.1"
+      - name: Stamp the site bundle with the release notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          set -euo pipefail
+          version="${TAG#v}"
+          work="$RUNNER_TEMP/site"
+          manual/site-bundle.sh "$work" "$version"
+          gh release view "$TAG" --json body --jq .body > "$work/notes.md"
+          python3 -I "$work/site-bundle.py" stamp --zip "$work/site-bundle.zip" --version "$version" --notes "$work/notes.md"
+          python3 -I "$work/site-bundle.py" validate "$work/site-bundle.zip"
+          gh release upload "$TAG" "$work/site-bundle.zip" --clobber
