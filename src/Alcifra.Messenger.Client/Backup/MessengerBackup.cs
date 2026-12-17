@@ -34,7 +34,7 @@ public static class MessengerBackup
     /// Writes every conversation the caller is in to <paramref name="output"/>. <paramref name="instance"/> is the
     /// archive's address as the caller knows it, kept so a restore can say where the history came from.
     /// </summary>
-    public static async Task<BackupSummary> WriteAsync(MessengerApi api, Stream output, string instance, CancellationToken cancellationToken = default)
+    public static async Task<BackupSummary> WriteAsync(IMessengerApi api, Stream output, string instance, CancellationToken cancellationToken = default)
     {
         var entries = new SortedDictionary<string, string>(StringComparer.Ordinal);
         var conversations = (await api.ConversationsAsync(cancellationToken)).Items;
@@ -96,7 +96,7 @@ public static class MessengerBackup
     /// member restored it already; messages and files already there are skipped. The backup must be the caller's own.
     /// </summary>
     /// <exception cref="BackupDamagedException">An entry is missing, unlisted or does not match its hash.</exception>
-    public static async Task<RestoreReport> RestoreAsync(MessengerApi api, Stream input, CancellationToken cancellationToken = default)
+    public static async Task<RestoreReport> RestoreAsync(IMessengerApi api, Stream input, CancellationToken cancellationToken = default)
     {
         using var zip = new ZipArchive(input, ZipArchiveMode.Read, leaveOpen: true);
         var manifest = JsonSerializer.Deserialize<Manifest>(await ReadRawAsync(zip, ManifestPath, cancellationToken), Json)
@@ -179,7 +179,7 @@ public static class MessengerBackup
     private static string Title(Conversation conversation) =>
         conversation.IsDirect ? conversation.CounterpartName ?? conversation.Name : conversation.Name;
 
-    private static async Task<List<Message>> AllMessagesAsync(MessengerApi api, Conversation conversation, CancellationToken cancellationToken)
+    private static async Task<List<Message>> AllMessagesAsync(IMessengerApi api, Conversation conversation, CancellationToken cancellationToken)
     {
         var all = new List<Message>();
         for (var page = await api.MessagesAsync(conversation, cancellationToken); page is { Items.Count: > 0 }; page = await api.NextAsync(page, cancellationToken))

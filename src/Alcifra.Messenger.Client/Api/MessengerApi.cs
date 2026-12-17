@@ -19,7 +19,7 @@ namespace Alcifra.Messenger.Client.Api;
 /// </para>
 /// <para>Transport only: sealing and opening are <see cref="MessageFormat"/> and <see cref="KeyRing"/>.</para>
 /// </remarks>
-public sealed class MessengerApi(HttpClient http, HttpClient? storage = null)
+public sealed class MessengerApi(HttpClient http, HttpClient? storage = null) : IMessengerApi
 {
     /// <summary>The root rel of the caller's conversations.</summary>
     public const string ConversationsRel = "messenger:conversations";

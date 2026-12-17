@@ -57,7 +57,7 @@ public sealed record SentFile(string Name, string ContentType);
 /// with several cards or devices opens it with any of them.
 /// </para>
 /// </remarks>
-public sealed class ChatSession(MessengerApi api, IConversationKeyOpener opener, Guid me, string myEmail)
+public sealed class ChatSession(IMessengerApi api, IConversationKeyOpener opener, Guid me, string myEmail)
 {
     /// <summary>The conversation keys opened in this session.</summary>
     public KeyRing Keys { get; } = new(opener);
@@ -65,8 +65,8 @@ public sealed class ChatSession(MessengerApi api, IConversationKeyOpener opener,
     /// <summary>The signed-in user.</summary>
     public Guid Me => me;
 
-    /// <summary>The API this session talks to.</summary>
-    public MessengerApi Api => api;
+    /// <summary>The API this session talks to (live or archive-backed, #2646).</summary>
+    public IMessengerApi Api => api;
 
     /// <summary>Forgets every opened key: the app locked, the key left, or the app left the screen.</summary>
     public void Lock() => Keys.Clear();
