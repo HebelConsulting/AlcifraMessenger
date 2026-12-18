@@ -54,6 +54,28 @@ public sealed record EnvelopeHeader(string CipherOid, byte[] Iv, long Ciphertext
         }
     }
 
+    /// <summary>
+    /// The envelope's complete <c>recipientInfos</c> SET (its full TLV) read from <paramref name="envelopePrefix"/>,
+    /// or null when the header cannot be read. Lets a caller see who the envelope is addressed to without fetching
+    /// the whole object: the SET always lies inside the prefix, while the outer indefinite-length sequences may not.
+    /// </summary>
+    public static byte[]? RecipientInfosOf(byte[] envelopePrefix, long? envelopeLength = null)
+    {
+        if (envelopePrefix is null)
+        {
+            return null;
+        }
+
+        try
+        {
+            return ParseEnvelope(envelopePrefix, envelopeLength).RecipientInfos;
+        }
+        catch (EnvelopeRangeUnsupportedException)
+        {
+            return null;
+        }
+    }
+
     internal sealed record ParsedEnvelope(EnvelopeHeader Header, byte[] RecipientInfos);
 
     internal static ParsedEnvelope ParseEnvelope(byte[] data, long? envelopeLength = null)

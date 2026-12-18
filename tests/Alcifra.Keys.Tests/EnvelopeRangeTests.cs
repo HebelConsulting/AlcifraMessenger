@@ -145,6 +145,21 @@ public sealed class EnvelopeRangeTests
         Assert.True(source.Fetched < 100_000, $"fetched {source.Fetched} bytes for a 4 KiB range");
     }
 
+    [Fact]
+    public void The_recipient_set_is_read_from_a_prefix_of_a_large_envelope()
+    {
+        using var cert = Certificate("test-rsa");
+        var envelope = EnvelopeSealer.SealTo(Payload(512 * 1024), [cert]);
+        var prefix = envelope.AsSpan(0, EnvelopeHeader.PrefixBytes).ToArray();
+
+        var recipientInfos = EnvelopeHeader.RecipientInfosOf(prefix, envelope.LongLength);
+
+        Assert.NotNull(recipientInfos);
+        Assert.True(recipientInfos!.Length < prefix.Length);
+        Assert.Equal(0x31, recipientInfos[0]);
+        Assert.Null(EnvelopeHeader.RecipientInfosOf("not an envelope"u8.ToArray()));
+    }
+
     [Theory]
     [InlineData("\n", 76, true)]
     [InlineData("\r\n", 76, true)]
