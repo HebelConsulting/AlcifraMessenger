@@ -13,5 +13,11 @@ Opens CMS envelopes (S/MIME enveloped data) with the private key on a PIV hardwa
   reached by APDUs — a key the operating system holds for a smart card, which asks for the PIN itself.
   `EnvelopeOpener.Open(envelope, key)` does every CMS step for it; `PivEnvelopeKey` is the APDU key behind the
   `Open(envelope, transport, pin)` overload.
+- `EnvelopeRangeReader` (0.10.0): reads a plaintext range from an AES-CBC CMS envelope without decrypting the whole
+  content. `EnvelopeHeader.TryParse` reads the ciphertext location from a bounded prefix, `RecipientInfosOf` cuts the
+  complete recipient SET out of the same prefix, `EnvelopeOpener.OpenContentKey` unwraps the content key with an
+  `IEnvelopeKey`, and `EnvelopeRangeReader` maps plaintext ranges to the ciphertext blocks that carry them — raw
+  payloads (Messages files) and base64 MIME parts (sealed documents) alike. `CertificateEnvelopeKey` wraps a software
+  RSA or NIST-curve certificate for the ranged path.
 
 Apache License 2.0.
