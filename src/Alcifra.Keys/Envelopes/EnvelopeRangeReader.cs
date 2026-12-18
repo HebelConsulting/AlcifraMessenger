@@ -30,7 +30,7 @@ public sealed class EnvelopeRangeReader : IDisposable
     private EnvelopeRangeReader(
         IRandomAccessSource source, EnvelopeHeader header, byte[] key, bool mime,
         long plaintextLength, int mimeHeaderLength = 0, int mimeLineLength = 0,
-        int mimeNewlineLength = 0, long base64Length = 0)
+        int mimeNewlineLength = 0, long base64Length = 0, string? mimeContentType = null)
     {
         _source = source;
         _header = header;
@@ -41,10 +41,14 @@ public sealed class EnvelopeRangeReader : IDisposable
         _mimeLineLength = mimeLineLength;
         _mimeNewlineLength = mimeNewlineLength;
         _base64Length = base64Length;
+        MimeContentType = mimeContentType;
     }
 
     /// <summary>The plaintext content's length, after removing the PKCS#7 padding (and MIME/base64 framing).</summary>
     public long Length { get; }
+
+    /// <summary>For a MIME payload, the inner part's media type (without parameters), e.g. <c>video/mp4</c>; null for raw.</summary>
+    public string? MimeContentType { get; }
 
     /// <summary>Opens range decryption over <paramref name="source"/> using the content key already unwrapped.</summary>
     /// <exception cref="EnvelopeRangeUnsupportedException">The envelope framing cannot be read by ranges.</exception>
@@ -123,7 +127,7 @@ public sealed class EnvelopeRangeReader : IDisposable
             var layout = MimeLayout.Read(prefixPlain, payloadLength, lastPlain.AsSpan(0, lastPlain.Length - (int)padding));
             return new EnvelopeRangeReader(
                 source, header, key, mime: true, layout.PlaintextLength,
-                layout.HeaderLength, layout.LineLength, layout.NewlineLength, layout.Base64Length);
+                layout.HeaderLength, layout.LineLength, layout.NewlineLength, layout.Base64Length, layout.ContentType);
         }
         catch
         {
@@ -282,7 +286,7 @@ public sealed class EnvelopeRangeReader : IDisposable
     }
 
     private sealed record MimeLayout(
-        int HeaderLength, int LineLength, int NewlineLength, long Base64Length, long PlaintextLength)
+        int HeaderLength, int LineLength, int NewlineLength, long Base64Length, long PlaintextLength, string? ContentType)
     {
         public static MimeLayout Read(byte[] prefixPlain, long payloadLength, ReadOnlySpan<byte> payloadTail)
         {
@@ -297,8 +301,14 @@ public sealed class EnvelopeRangeReader : IDisposable
                 throw new EnvelopeRangeUnsupportedException("its MIME part is not base64-encoded");
             }
 
-            if (headers.TryGetValue("Content-Type", out var contentType)
-                && contentType.TrimStart().StartsWith("multipart/", StringComparison.OrdinalIgnoreCase))
+            headers.TryGetValue("Content-Type", out var contentType);
+            var mediaType = contentType?.Split(';')[0].Trim().ToLowerInvariant();
+            if (string.IsNullOrEmpty(mediaType))
+            {
+                mediaType = null;
+            }
+
+            if (mediaType is not null && mediaType.StartsWith("multipart/", StringComparison.Ordinal))
             {
                 throw new EnvelopeRangeUnsupportedException("its MIME payload is multipart");
             }
@@ -311,7 +321,7 @@ public sealed class EnvelopeRangeReader : IDisposable
 
             if (bodyLength == 0)
             {
-                return new MimeLayout(headerEnd, 76, 0, 0, 0);
+                return new MimeLayout(headerEnd, 76, 0, 0, 0, mediaType);
             }
 
             var (lineLength, newlineLength) = LineLayout(prefixPlain, headerEnd, visible, bodyLength);
@@ -329,7 +339,7 @@ public sealed class EnvelopeRangeReader : IDisposable
                 throw new EnvelopeRangeUnsupportedException("its base64 padding does not match the payload length");
             }
 
-            return new MimeLayout(headerEnd, lineLength, newlineLength, base64Length, plaintextLength);
+            return new MimeLayout(headerEnd, lineLength, newlineLength, base64Length, plaintextLength, mediaType);
         }
 
         private static int? FindHeaderEnd(byte[] data, int length)

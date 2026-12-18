@@ -92,6 +92,7 @@ public sealed class EnvelopeRangeTests
         var (contentKey, prefix) = await OpenKeyAsync(source, key);
         using var opened = contentKey;
         using var reader = await EnvelopeRangeReader.OpenAsync(source, opened, EnvelopePayloadKind.Raw);
+        Assert.Null(reader.MimeContentType);
 
         await AssertReadsExactlyAsync(reader, payload);
     }
@@ -117,6 +118,7 @@ public sealed class EnvelopeRangeTests
         var (contentKey, prefix) = await OpenKeyAsync(source, key);
         using var opened = contentKey;
         using var reader = await EnvelopeRangeReader.OpenAsync(source, opened, EnvelopePayloadKind.MimeBase64, prefix);
+        Assert.Equal("video/mp4", reader.MimeContentType);
 
         await AssertReadsExactlyAsync(reader, payload);
     }
