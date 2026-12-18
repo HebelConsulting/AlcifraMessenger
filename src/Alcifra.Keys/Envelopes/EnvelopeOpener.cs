@@ -25,7 +25,7 @@ public sealed record OpenedEnvelope(byte[] Content, string Scheme, string Certif
 /// </para>
 /// <para>An envelope addressed to several certificates (one person's several keys) is fine: only this key's recipient is used.</para>
 /// </remarks>
-public static class EnvelopeOpener
+public static partial class EnvelopeOpener
 {
     private const string AesCbcOid = "2.16.840.1.101.3.4.1.42";
 
@@ -219,12 +219,8 @@ public static class EnvelopeOpener
         return publicKey is null ? "EC key agreement" : $"EC key agreement (P-{publicKey.KeySize})";
     }
 
-    private static RSAEncryptionPadding PaddingOf(Org.BouncyCastle.Asn1.X509.AlgorithmIdentifier algorithm) => algorithm.Algorithm.Id switch
-    {
-        "1.2.840.113549.1.1.1" => RSAEncryptionPadding.Pkcs1,
-        "1.2.840.113549.1.1.7" => RSAEncryptionPadding.OaepSHA1,
-        var other => throw new EnvelopeException($"the key transport {other} is not supported"),
-    };
+    private static RSAEncryptionPadding PaddingOf(Org.BouncyCastle.Asn1.X509.AlgorithmIdentifier algorithm) =>
+        PaddingOf(algorithm.Algorithm.Id);
 
     // The content, once the content key is known: AES-256-CBC, the IV from the algorithm parameters.
     private static OpenedEnvelope DecryptContent(byte[] envelope, byte[] contentKey, string scheme, string subject)
@@ -259,36 +255,7 @@ public static class EnvelopeOpener
     // OKM is exactly the KEK.
     private static OpenedEnvelope OpenKem(byte[] envelope, KemRecipient kem, IEnvelopeKeyKem key, X509Certificate2 certificate)
     {
-        var (secret, scheme) = kem.KemOid switch
-        {
-            MlKem768Oid => (key.Decapsulate(kem.Ciphertext), "ML-KEM-768 (RFC 9629)"),
-            CompositeMlKem768X25519Oid when kem.Ciphertext.Length == MlKem768CiphertextLength + 32
-                => (HybridSecret(kem, key, certificate), "composite ML-KEM768-X25519 (draft-ietf-lamps-pq-composite-kem)"),
-            CompositeMlKem768P256Oid when kem.Ciphertext.Length == MlKem768CiphertextLength + P256PointLength
-                => (P256Secret(kem, key, certificate), "composite ML-KEM768-ECDH-P256 (draft-ietf-lamps-pq-composite-kem)"),
-            var other => throw new EnvelopeException($"its KEM algorithm {other} is not supported"),
-        };
-
-        var info = new Org.BouncyCastle.Asn1.DerSequence(
-            Org.BouncyCastle.Asn1.Asn1Object.FromByteArray(kem.WrapAlgorithm),
-            Org.BouncyCastle.Asn1.DerInteger.ValueOf(kem.KekLength));
-        var hkdf = new Org.BouncyCastle.Crypto.Generators.HkdfBytesGenerator(new Org.BouncyCastle.Crypto.Digests.Sha256Digest());
-        hkdf.Init(new Org.BouncyCastle.Crypto.Parameters.HkdfParameters(secret, null, info.GetEncoded(Org.BouncyCastle.Asn1.Asn1Encodable.Der)));
-        var kek = new byte[kem.KekLength];
-        hkdf.GenerateBytes(kek, 0, kek.Length);
-
-        var unwrap = new Org.BouncyCastle.Crypto.Engines.AesWrapEngine();
-        unwrap.Init(false, new Org.BouncyCastle.Crypto.Parameters.KeyParameter(kek));
-        byte[] contentKey;
-        try
-        {
-            contentKey = unwrap.Unwrap(kem.EncryptedKey, 0, kem.EncryptedKey.Length);
-        }
-        catch (Org.BouncyCastle.Crypto.InvalidCipherTextException e)
-        {
-            throw new EnvelopeException("the content key did not unwrap with this key", e);
-        }
-
+        var (contentKey, scheme) = KemContentKey(kem, key, certificate);
         var (cipherOid, iv) = KeyAgreement.ReadContentCipher(envelope);
         if (cipherOid != AesCbcOid)
         {

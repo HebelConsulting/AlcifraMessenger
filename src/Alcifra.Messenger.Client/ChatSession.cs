@@ -2,6 +2,7 @@ using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Text.Json;
+using Alcifra.Keys.Envelopes;
 using Alcifra.Messenger.Client.Api;
 
 namespace Alcifra.Messenger.Client;
@@ -174,6 +175,27 @@ public sealed class ChatSession(IMessengerApi api, IConversationKeyOpener opener
     /// <summary>The bytes of the message's file at <paramref name="index"/> (0 is its first), opened with the member's key.</summary>
     public async Task<byte[]> OpenFileAsync(Message message, int index, CancellationToken cancellationToken = default) =>
         await opener.OpenAsync(await api.DownloadFileAsync(message, index, cancellationToken), cancellationToken);
+
+    /// <summary>
+    /// The message's file at <paramref name="index"/> opened for range reading, or null when the source or the host
+    /// cannot range-open it — then the caller uses <see cref="OpenFileAsync(Message, int, CancellationToken)"/> whole.
+    /// </summary>
+    public async Task<EnvelopeRangeReader?> OpenFileRangeAsync(Message message, int index, CancellationToken cancellationToken = default)
+    {
+        if (await api.OpenFileSourceAsync(message, index, cancellationToken) is not { } source)
+        {
+            return null;
+        }
+
+        try
+        {
+            return await opener.OpenRangeAsync(source, cancellationToken);
+        }
+        catch (EnvelopeRangeUnsupportedException)
+        {
+            return null;
+        }
+    }
 
     /// <summary>
     /// Sends <paramref name="files"/> and <paramref name="text"/> as ONE message (owner decision 2026-10-21): each file

@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text.Json;
+using Alcifra.Keys.Envelopes;
 
 namespace Alcifra.Messenger.Client.Api;
 
@@ -193,15 +194,55 @@ public sealed class MessengerApi(HttpClient http, HttpClient? storage = null) : 
 
     /// <summary>The sealed file a message carries. The server answers with a redirect to the store, followed without the token.</summary>
     public Task<byte[]> DownloadFileAsync(Message message, CancellationToken cancellationToken = default) =>
-        DownloadAsync(Follow(message, "attachment").Href, cancellationToken);
+        DownloadAsync(FileHref(message, 0), cancellationToken);
 
     /// <summary>
     /// The message's file at <paramref name="index"/> (0 is its first), sealed: by its <c>content</c> link, or the
     /// <c>attachment</c> for the first from a server that lists no files.
     /// </summary>
     public Task<byte[]> DownloadFileAsync(Message message, int index, CancellationToken cancellationToken = default) =>
-        message.Files.Count == 0 && index == 0 ? DownloadFileAsync(message, cancellationToken)
-            : index >= 0 && index < message.Files.Count ? DownloadAsync(Follow(message.Files[index], "content").Href, cancellationToken)
+        DownloadAsync(FileHref(message, index), cancellationToken);
+
+    /// <summary>
+    /// Resolves the file's storage address and checks whether it answers byte ranges; null where the installation
+    /// serves it whole (strict, at-rest encrypted, an error) so the caller keeps the whole-file path.
+    /// </summary>
+    public async Task<IRandomAccessSource?> OpenFileSourceAsync(Message message, int index, CancellationToken cancellationToken = default)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Get, FileHref(message, index));
+        using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
+        Uri? address = null;
+        if (response.StatusCode is HttpStatusCode.MovedPermanently or HttpStatusCode.Found or HttpStatusCode.SeeOther
+                or HttpStatusCode.TemporaryRedirect or HttpStatusCode.PermanentRedirect
+            && response.Headers.Location is { } location)
+        {
+            address = location.IsAbsoluteUri
+                ? location
+                : http.BaseAddress is { } root ? new Uri(root, location) : null;
+        }
+        else if (response.IsSuccessStatusCode)
+        {
+            address = response.RequestMessage?.RequestUri;
+        }
+
+        if (address is null)
+        {
+            return null;
+        }
+
+        using var probeRequest = new HttpRequestMessage(HttpMethod.Get, address)
+        {
+            Headers = { Range = new RangeHeaderValue(0, 0) },
+        };
+        using var probe = await _storage.SendAsync(probeRequest, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
+        return probe.StatusCode == HttpStatusCode.PartialContent && probe.Content.Headers.ContentRange?.Length is { } length
+            ? new HttpRangeSource(_storage, address, length)
+            : null;
+    }
+
+    private string FileHref(Message message, int index) =>
+        message.Files.Count == 0 && index == 0 ? Follow(message, "attachment").Href
+            : index >= 0 && index < message.Files.Count ? Follow(message.Files[index], "content").Href
             : throw new MessengerApiException("MESSENGER_NOT_OFFERED", 404, $"The message carries no file {index}.");
 
     private async Task<byte[]> DownloadAsync(string href, CancellationToken cancellationToken)

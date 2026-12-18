@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
+using Alcifra.Keys.Envelopes;
 
 namespace Alcifra.Messenger.Client;
 
@@ -12,6 +13,13 @@ public interface IConversationKeyOpener
     /// <summary>The content of <paramref name="wrappedKey"/>, a CMS envelope addressed to the member's certificates: a
     /// 32-byte conversation key, or a file's bytes.</summary>
     Task<byte[]> OpenAsync(byte[] wrappedKey, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// The content key of a file envelope opened for range reading, or null when this host cannot range-open it (then
+    /// the caller uses <see cref="OpenAsync"/> and opens the file whole, as before).
+    /// </summary>
+    Task<EnvelopeRangeReader?> OpenRangeAsync(IRandomAccessSource envelope, CancellationToken cancellationToken = default) =>
+        Task.FromResult<EnvelopeRangeReader?>(null);
 }
 
 /// <summary>

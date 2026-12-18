@@ -43,6 +43,13 @@ public static class KeyAgreement
     public static byte[] ContentKey(byte[] cms, int recipientIndex, byte[] encryptedKey, Func<byte[], byte[]> agree)
     {
         var (point, ukm, kdfOid, wrapOid) = ReadKeyAgreement(cms, recipientIndex);
+        return ContentKey(point, ukm, kdfOid, wrapOid, encryptedKey, agree);
+    }
+
+    /// <summary>The content key from the already-read agreement fields (the range opener reads them from a prefix).</summary>
+    internal static byte[] ContentKey(
+        byte[] point, byte[]? ukm, string kdfOid, string wrapOid, byte[] encryptedKey, Func<byte[], byte[]> agree)
+    {
         var kekLength = KeyWraps.TryGetValue(wrapOid, out var n) ? n : throw new EnvelopeException($"the key wrap {wrapOid} is not supported");
 
         // RFC 8418 (core #1905): the originator's X25519 key travels as an OCTET STRING inside the BIT STRING, and the
@@ -216,11 +223,24 @@ public static class KeyAgreement
 
             var recipient = recipients.ReadSequence(new Asn1Tag(TagClass.ContextSpecific, 1, isConstructed: true));
             recipient.ReadInteger();
+            return ReadAgreementFields(recipient);
+        }
+        catch (AsnContentException e)
+        {
+            throw new EnvelopeException("its key-agreement structure could not be read", e);
+        }
+    }
+
+    /// <summary>The agreement fields of a KeyAgreeRecipientInfo reader positioned just after its version.</summary>
+    internal static (byte[] Point, byte[]? Ukm, string KdfOid, string WrapOid) ReadAgreementFields(AsnReader recipient)
+    {
+        try
+        {
             var originatorKey = recipient
                 .ReadSequence(new Asn1Tag(TagClass.ContextSpecific, 0, isConstructed: true))
                 .ReadSequence(new Asn1Tag(TagClass.ContextSpecific, 1, isConstructed: true));
             originatorKey.ReadSequence();
-            var point = originatorKey.ReadBitString(out _);
+            var point = originatorKey.ReadBitString(out _).ToArray();
 
             byte[]? ukm = null;
             if (recipient.PeekTag() == new Asn1Tag(TagClass.ContextSpecific, 1, isConstructed: true))

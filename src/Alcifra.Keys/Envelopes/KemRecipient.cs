@@ -67,25 +67,44 @@ internal sealed class KemRecipient
                 enveloped.ReadEncodedValue();
             }
 
-            var recipients = enveloped.ReadSetOf();
-            while (recipients.HasData)
-            {
-                var arm = recipients.PeekTag();
-                if (arm.TagClass != TagClass.ContextSpecific || arm.TagValue != RecipientArmOri.TagValue)
-                {
-                    recipients.ReadEncodedValue();
-                    continue;
-                }
-
-                if (FromOtherRecipient(recipients.ReadSequence(RecipientArmOri), certificate) is { } kem)
-                {
-                    return kem;
-                }
-            }
+            return FindIn(recipients: enveloped.ReadSetOf(), certificate);
         }
         catch (AsnContentException)
         {
             // Not a shape this reader knows: the platform path, or the refusal below, says so.
+        }
+
+        return null;
+    }
+
+    /// <summary>The KEM recipient in an already-extracted recipientInfos SET TLV (the range opener's prefix).</summary>
+    internal static KemRecipient? FindInSet(byte[] recipientSet, X509Certificate2 certificate)
+    {
+        try
+        {
+            return FindIn(new AsnReader(recipientSet, AsnEncodingRules.BER).ReadSetOf(), certificate);
+        }
+        catch (AsnContentException)
+        {
+            return null;
+        }
+    }
+
+    private static KemRecipient? FindIn(AsnReader recipients, X509Certificate2 certificate)
+    {
+        while (recipients.HasData)
+        {
+            var arm = recipients.PeekTag();
+            if (arm.TagClass != TagClass.ContextSpecific || arm.TagValue != RecipientArmOri.TagValue)
+            {
+                recipients.ReadEncodedValue();
+                continue;
+            }
+
+            if (FromOtherRecipient(recipients.ReadSequence(RecipientArmOri), certificate) is { } kem)
+            {
+                return kem;
+            }
         }
 
         return null;

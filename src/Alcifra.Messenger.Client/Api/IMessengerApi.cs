@@ -1,3 +1,4 @@
+using Alcifra.Keys.Envelopes;
 using Alcifra.Messenger.Client.Display;
 
 namespace Alcifra.Messenger.Client.Api;
@@ -108,6 +109,14 @@ public interface IMessengerApi
 
     /// <summary>The message's file at the given index.</summary>
     Task<byte[]> DownloadFileAsync(Message message, int index, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// The message's file at <paramref name="index"/> as a ranged source when the installation serves it from ranged
+    /// storage (an unwrapped presigned object); null when it is served whole (strict, at-rest encrypted, or an offline
+    /// archive), in which case the caller downloads it whole as before.
+    /// </summary>
+    Task<IRandomAccessSource?> OpenFileSourceAsync(Message message, int index, CancellationToken cancellationToken = default) =>
+        Task.FromResult<IRandomAccessSource?>(null);
 
     /// <summary>Restores one conversation of a backup.</summary>
     Task<Conversation> RestoreAsync(

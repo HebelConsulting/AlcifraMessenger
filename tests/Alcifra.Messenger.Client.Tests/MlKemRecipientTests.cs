@@ -87,6 +87,30 @@ public sealed class MlKemRecipientTests
         Assert.Contains("P-256 half", refused.Message);
     }
 
+    [Fact]
+    public async Task A_composite_KEM_recipient_opens_the_content_key_for_range_reading()
+    {
+        using var member = MlKemMember.Create(p256: true);
+        var payload = new byte[4097];
+        new Random(7).NextBytes(payload);
+        var wrapped = ConversationKeys.SealTo(payload, [member.Certificate]);
+        var source = new MemorySource(wrapped);
+        var prefix = await source.ReadAsync(0, (int)Math.Min(source.Length, EnvelopeHeader.PrefixBytes));
+        using var opened = EnvelopeOpener.OpenContentKey(prefix, member);
+        using var reader = await EnvelopeRangeReader.OpenAsync(source, opened, EnvelopePayloadKind.Raw, prefix);
+
+        Assert.Equal(payload, await reader.ReadAsync(0, payload.Length));
+        Assert.Equal(payload.AsSpan(1000, 512).ToArray(), await reader.ReadAsync(1000, 512));
+    }
+
+    private sealed class MemorySource(byte[] content) : IRandomAccessSource
+    {
+        public long Length => content.LongLength;
+
+        public Task<byte[]> ReadAsync(long offset, int length, CancellationToken cancellationToken = default) =>
+            Task.FromResult(content.AsSpan((int)offset, length).ToArray());
+    }
+
     /// <summary>An ML-KEM holder that does NOT offer <see cref="IEnvelopeKeyP256"/> — the refusal this pins.</summary>
     private sealed class KemWithoutP256(MlKemMember inner) : IEnvelopeKeyKem
     {
