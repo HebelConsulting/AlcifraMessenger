@@ -1,0 +1,4 @@
+# Numeric format specifiers in log templates whose argument the source scan cannot PROVE is a number (#2763).
+# Every line is a site: <path>:<line>	<placeholder on argument>	# <why it is numeric — or cast at the call>.
+# The guard is tests/Alcifra.Messenger.Tests/LogFormatSpecifierRatchetTests.cs: an unlisted site fails the build,
+# and a listed site that no longer exists fails it too — the inventory only falls. Prefer a cast at the call.
