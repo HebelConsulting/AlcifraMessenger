@@ -9,7 +9,10 @@ public enum EnvelopePayloadKind
     /// <summary>The bare file bytes (a Messages file): ciphertext offset equals plaintext offset.</summary>
     Raw,
 
-    /// <summary>A MIME part whose body is base64 (a sealed document): offsets map through the MIME headers and line breaks.</summary>
+    /// <summary>
+    /// A MIME part (a sealed document, or a strict-tier delivery's inner part): offsets map through its MIME headers;
+    /// the body is base64 or raw bytes as its Content-Transfer-Encoding declares (#3024).
+    /// </summary>
     MimeBase64,
 }
 

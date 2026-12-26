@@ -1,5 +1,4 @@
 using System.Security.Cryptography;
-using System.Text;
 
 namespace Alcifra.Keys.Envelopes;
 
@@ -10,8 +9,9 @@ namespace Alcifra.Keys.Envelopes;
 /// </summary>
 /// <remarks>
 /// The content key stays in memory for the reader's lifetime and is zeroed by <see cref="Dispose"/>. Supports what
-/// the product writes (AES-256-CBC, RSA/EC/X25519/KEM recipients, raw or base64 MIME payloads); any other envelope
-/// framing raises <see cref="EnvelopeRangeUnsupportedException"/> so the caller can open it whole instead.
+/// the product writes (AES-256-CBC, RSA/EC/X25519/KEM recipients, raw payloads and MIME parts carrying base64 or raw
+/// bytes); any other envelope framing raises <see cref="EnvelopeRangeUnsupportedException"/> so the caller can open it
+/// whole instead.
 /// </remarks>
 public sealed class EnvelopeRangeReader : IDisposable
 {
@@ -20,28 +20,19 @@ public sealed class EnvelopeRangeReader : IDisposable
     private readonly IRandomAccessSource _source;
     private readonly EnvelopeHeader _header;
     private readonly byte[] _key;
-    private readonly bool _mime;
-    private readonly int _mimeHeaderLength;
-    private readonly int _mimeLineLength;
-    private readonly int _mimeNewlineLength;
-    private readonly long _base64Length;
+    private readonly MimeBase64Layout? _mimeLayout;
     private bool _disposed;
 
     private EnvelopeRangeReader(
-        IRandomAccessSource source, EnvelopeHeader header, byte[] key, bool mime,
-        long plaintextLength, int mimeHeaderLength = 0, int mimeLineLength = 0,
-        int mimeNewlineLength = 0, long base64Length = 0, string? mimeContentType = null)
+        IRandomAccessSource source, EnvelopeHeader header, byte[] key, long plaintextLength,
+        MimeBase64Layout? mimeLayout = null)
     {
         _source = source;
         _header = header;
         _key = key;
-        _mime = mime;
+        _mimeLayout = mimeLayout;
         Length = plaintextLength;
-        _mimeHeaderLength = mimeHeaderLength;
-        _mimeLineLength = mimeLineLength;
-        _mimeNewlineLength = mimeNewlineLength;
-        _base64Length = base64Length;
-        MimeContentType = mimeContentType;
+        MimeContentType = mimeLayout?.ContentType;
     }
 
     /// <summary>The plaintext content's length, after removing the PKCS#7 padding (and MIME/base64 framing).</summary>
@@ -101,7 +92,7 @@ public sealed class EnvelopeRangeReader : IDisposable
             var payloadLength = header.CiphertextLength - padding;
             if (kind == EnvelopePayloadKind.Raw)
             {
-                return new EnvelopeRangeReader(source, header, key, mime: false, payloadLength);
+                return new EnvelopeRangeReader(source, header, key, payloadLength);
             }
 
             var prefixLength = (int)Math.Min(header.CiphertextLength, MimePrefixBytes);
@@ -124,10 +115,8 @@ public sealed class EnvelopeRangeReader : IDisposable
                 prefixPlain = await DecryptAsync(source, header, key, 0, prefixLength, cancellationToken).ConfigureAwait(false);
             }
 
-            var layout = MimeLayout.Read(prefixPlain, payloadLength, lastPlain.AsSpan(0, lastPlain.Length - (int)padding));
-            return new EnvelopeRangeReader(
-                source, header, key, mime: true, layout.PlaintextLength,
-                layout.HeaderLength, layout.LineLength, layout.NewlineLength, layout.Base64Length, layout.ContentType);
+            var layout = MimeBase64Layout.Read(prefixPlain, payloadLength, lastPlain.AsSpan(0, lastPlain.Length - (int)padding));
+            return new EnvelopeRangeReader(source, header, key, layout.PlaintextLength, layout);
         }
         catch
         {
@@ -152,52 +141,25 @@ public sealed class EnvelopeRangeReader : IDisposable
             return [];
         }
 
-        if (!_mime)
+        if (_mimeLayout is null)
         {
             return await DecryptAsync(_source, _header, _key, offset, length, cancellationToken).ConfigureAwait(false);
         }
 
-        var alignedStart = offset / 3 * 3;
-        var alignedEnd = (offset + length + 2) / 3 * 3;
-        var base64Start = alignedStart / 3 * 4;
-        var base64End = Math.Min(_base64Length, alignedEnd / 3 * 4);
-        if (base64End <= base64Start)
+        if (!_mimeLayout.IsBase64)
+        {
+            return await DecryptAsync(
+                _source, _header, _key, _mimeLayout.HeaderLength + offset, length, cancellationToken).ConfigureAwait(false);
+        }
+
+        var (mimeStart, textLength, alignedStart) = _mimeLayout.TextSpanFor(offset, length);
+        if (textLength == 0)
         {
             return [];
         }
 
-        var mimeStart = MimeOffset(base64Start);
-        var mimeEnd = MimeOffset(base64End - 1) + 1;
-        var textLength = mimeEnd - mimeStart;
-        if (textLength > int.MaxValue)
-        {
-            throw new ArgumentOutOfRangeException(nameof(length), "The requested range is too large for one read.");
-        }
-
-        var text = await DecryptAsync(_source, _header, _key, mimeStart, (int)textLength, cancellationToken).ConfigureAwait(false);
-        var kept = 0;
-        foreach (var value in text)
-        {
-            if (value is not ((byte)'\n' or (byte)'\r'))
-            {
-                kept++;
-            }
-        }
-
-        var characters = new byte[kept];
-        var at = 0;
-        foreach (var value in text)
-        {
-            if (value is not ((byte)'\n' or (byte)'\r'))
-            {
-                characters[at++] = value;
-            }
-        }
-
-        var decoded = Convert.FromBase64String(Encoding.ASCII.GetString(characters));
-        var shift = (int)(offset - alignedStart);
-        var count = Math.Min(length, decoded.Length - shift);
-        return count <= 0 ? [] : decoded.AsSpan(shift, count).ToArray();
+        var text = await DecryptAsync(_source, _header, _key, mimeStart, textLength, cancellationToken).ConfigureAwait(false);
+        return MimeBase64Layout.DecodeRange(text, offset, alignedStart, length);
     }
 
     /// <summary>Overwrites the content key in memory; later reads throw <see cref="ObjectDisposedException"/>.</summary>
@@ -211,9 +173,6 @@ public sealed class EnvelopeRangeReader : IDisposable
         _disposed = true;
         CryptographicOperations.ZeroMemory(_key);
     }
-
-    private long MimeOffset(long base64Index) =>
-        _mimeHeaderLength + base64Index + (base64Index / _mimeLineLength) * _mimeNewlineLength;
 
     // Decrypts the plaintext range [offset, offset + length) of the CMS content (unpadded MIME text for a MIME part,
     // raw file bytes otherwise): aligns the block range, fetches ciphertext from one block earlier for the IV, and
@@ -283,198 +242,5 @@ public sealed class EnvelopeRangeReader : IDisposable
         }
 
         return bytes;
-    }
-
-    private sealed record MimeLayout(
-        int HeaderLength, int LineLength, int NewlineLength, long Base64Length, long PlaintextLength, string? ContentType)
-    {
-        public static MimeLayout Read(byte[] prefixPlain, long payloadLength, ReadOnlySpan<byte> payloadTail)
-        {
-            var visible = (int)Math.Min(prefixPlain.Length, payloadLength);
-            var headerEnd = FindHeaderEnd(prefixPlain, visible)
-                ?? throw new EnvelopeRangeUnsupportedException("its MIME header is not in the fetched prefix or is malformed");
-            var headerText = Encoding.ASCII.GetString(prefixPlain, 0, headerEnd);
-            var headers = ParseHeaders(headerText);
-            if (!headers.TryGetValue("Content-Transfer-Encoding", out var encoding)
-                || !encoding.Trim().Equals("base64", StringComparison.OrdinalIgnoreCase))
-            {
-                throw new EnvelopeRangeUnsupportedException("its MIME part is not base64-encoded");
-            }
-
-            headers.TryGetValue("Content-Type", out var contentType);
-            var mediaType = contentType?.Split(';')[0].Trim().ToLowerInvariant();
-            if (string.IsNullOrEmpty(mediaType))
-            {
-                mediaType = null;
-            }
-
-            if (mediaType is not null && mediaType.StartsWith("multipart/", StringComparison.Ordinal))
-            {
-                throw new EnvelopeRangeUnsupportedException("its MIME payload is multipart");
-            }
-
-            var bodyLength = payloadLength - headerEnd;
-            if (bodyLength < 0)
-            {
-                throw new EnvelopeRangeUnsupportedException("its MIME header runs past the payload");
-            }
-
-            if (bodyLength == 0)
-            {
-                return new MimeLayout(headerEnd, 76, 0, 0, 0, mediaType);
-            }
-
-            var (lineLength, newlineLength) = LineLayout(prefixPlain, headerEnd, visible, bodyLength);
-            var trailingNewline = newlineLength > 0 && payloadTail.Length > 0 && payloadTail[^1] == (byte)'\n';
-            var equals = Base64Padding(payloadTail, trailingNewline, newlineLength);
-            var base64Length = SolveBase64Length(bodyLength, lineLength, newlineLength, trailingNewline);
-            if (base64Length % 4 != 0)
-            {
-                throw new EnvelopeRangeUnsupportedException("its base64 payload is not a whole number of groups");
-            }
-
-            var plaintextLength = base64Length / 4 * 3 - equals;
-            if (plaintextLength < 0 || !PaddingMatchesLength(plaintextLength, equals))
-            {
-                throw new EnvelopeRangeUnsupportedException("its base64 padding does not match the payload length");
-            }
-
-            return new MimeLayout(headerEnd, lineLength, newlineLength, base64Length, plaintextLength, mediaType);
-        }
-
-        private static int? FindHeaderEnd(byte[] data, int length)
-        {
-            for (var i = 0; i + 1 < length; i++)
-            {
-                if (i + 3 < length && data[i] == '\r' && data[i + 1] == '\n' && data[i + 2] == '\r' && data[i + 3] == '\n')
-                {
-                    return i + 4;
-                }
-
-                if (data[i] == '\n' && data[i + 1] == '\n')
-                {
-                    return i + 2;
-                }
-            }
-
-            return null;
-        }
-
-        private static Dictionary<string, string> ParseHeaders(string headerText)
-        {
-            var headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-            string? current = null;
-            foreach (var raw in headerText.Split('\n'))
-            {
-                var line = raw.TrimEnd('\r');
-                if (line.Length == 0)
-                {
-                    break;
-                }
-
-                if (line[0] is ' ' or '\t' && current is not null)
-                {
-                    headers[current] += " " + line.Trim();
-                    continue;
-                }
-
-                var colon = line.IndexOf(':');
-                if (colon <= 0)
-                {
-                    continue;
-                }
-
-                current = line[..colon].Trim();
-                headers[current] = line[(colon + 1)..].Trim();
-            }
-
-            return headers;
-        }
-
-        private static (int LineLength, int NewlineLength) LineLayout(byte[] data, int bodyStart, int visible, long bodyLength)
-        {
-            var newline = Array.IndexOf(data, (byte)'\n', bodyStart, Math.Max(0, visible - bodyStart));
-            if (newline < 0)
-            {
-                if (bodyLength > visible - bodyStart)
-                {
-                    throw new EnvelopeRangeUnsupportedException("its base64 line breaks are not in the fetched prefix");
-                }
-
-                return ((int)bodyLength, 0);
-            }
-
-            var width = newline > bodyStart && data[newline - 1] == '\r' ? 2 : 1;
-            var lineLength = newline - bodyStart - (width == 2 ? 1 : 0);
-            if (lineLength is <= 0 or > 1024)
-            {
-                throw new EnvelopeRangeUnsupportedException("its base64 line length is not supported");
-            }
-
-            return (lineLength, width);
-        }
-
-        private static long SolveBase64Length(long bodyLength, int lineLength, int newlineLength, bool trailingNewline)
-        {
-            if (newlineLength == 0)
-            {
-                return bodyLength;
-            }
-
-            var approximate = bodyLength / (lineLength + newlineLength);
-            for (var lines = Math.Max(1, approximate - 4); lines <= approximate + 5; lines++)
-            {
-                var breaks = trailingNewline ? lines : lines - 1;
-                if (breaks < 0)
-                {
-                    continue;
-                }
-
-                var candidate = bodyLength - breaks * newlineLength;
-                if (candidate <= 0 || candidate > lines * lineLength || (candidate + lineLength - 1) / lineLength != lines)
-                {
-                    continue;
-                }
-
-                if (lines > 1 && candidate <= (lines - 1) * lineLength)
-                {
-                    continue;
-                }
-
-                return candidate;
-            }
-
-            throw new EnvelopeRangeUnsupportedException("its base64 line layout could not be determined");
-        }
-
-        private static int Base64Padding(ReadOnlySpan<byte> payloadTail, bool trailingNewline, int newlineLength)
-        {
-            var end = payloadTail.Length - 1;
-            if (trailingNewline && end >= 0 && payloadTail[end] == '\n')
-            {
-                end--;
-                if (newlineLength == 2 && end >= 0 && payloadTail[end] == '\r')
-                {
-                    end--;
-                }
-            }
-
-            var equals = 0;
-            while (end >= 0 && payloadTail[end] == (byte)'=')
-            {
-                equals++;
-                end--;
-            }
-
-            return equals > 2 ? throw new EnvelopeRangeUnsupportedException("its base64 padding is malformed") : equals;
-        }
-
-        private static bool PaddingMatchesLength(long plaintextLength, int equals) => (plaintextLength % 3, equals) switch
-        {
-            (0, 0) => true,
-            (1, 2) => true,
-            (2, 1) => true,
-            _ => false,
-        };
     }
 }
