@@ -22,6 +22,37 @@ public sealed class EnvelopeRangeTests
         return bytes;
     }
 
+    private static byte[] RawBodyMimePart(byte[] content, string newline = "\r\n")
+    {
+        var header = Encoding.ASCII.GetBytes(
+            "Content-Type: video/mp4; name=\"clip.mp4\"" + newline +
+            "Content-Disposition: attachment; filename=\"clip.mp4\"" + newline + newline);
+        return [.. header, .. content];
+    }
+
+    private static byte[] SmimeMessage(
+        byte[] cms, string newline = "\r\n", int lineLength = 76, bool trailingNewline = true, bool foldedContentType = false)
+    {
+        var contentType = foldedContentType
+            ? "Content-Type: application/pkcs7-mime;" + newline +
+              " smime-type=enveloped-data;" + newline +
+              " name=\"smime.p7m\"" + newline
+            : "Content-Type: application/pkcs7-mime; smime-type=enveloped-data; name=\"smime.p7m\"" + newline;
+        var header = Encoding.ASCII.GetBytes(
+            "MIME-Version: 1.0" + newline + contentType +
+            "Content-Transfer-Encoding: base64" + newline +
+            "Content-Disposition: attachment; filename=\"clip.mp4.p7m\"" + newline + newline);
+        var base64 = Convert.ToBase64String(cms);
+        var lines = new List<string>();
+        for (var i = 0; i < base64.Length; i += lineLength)
+        {
+            lines.Add(base64.Substring(i, Math.Min(lineLength, base64.Length - i)));
+        }
+
+        var body = Encoding.ASCII.GetBytes(string.Join(newline, lines) + (trailingNewline && lines.Count > 0 ? newline : string.Empty));
+        return [.. header, .. body];
+    }
+
     private static byte[] MimePart(byte[] content, string newline = "\n", int lineLength = 76, bool trailingNewline = true)
     {
         var header = Encoding.ASCII.GetBytes(
@@ -278,6 +309,141 @@ public sealed class EnvelopeRangeTests
         opened.Dispose();
         Assert.All(opened.Key, value => Assert.Equal(0, value));
     }
+
+    [Theory]
+    [InlineData("test-rsa", 0)]
+    [InlineData("test-rsa", 17)]
+    [InlineData("test-rsa", 100_000)]
+    [InlineData("test-ec", 100_000)]
+    public async Task A_raw_body_mime_payload_is_read_by_ranges(string certificate, int length)
+    {
+        var payload = Payload(length);
+        var inner = RawBodyMimePart(payload);
+        using var cert = Certificate(certificate);
+        var envelope = EnvelopeSealer.SealTo(inner, [cert]);
+        var source = new MemorySource(envelope);
+        using var key = new CertificateEnvelopeKey(cert);
+        var (contentKey, prefix) = await OpenKeyAsync(source, key);
+        using var opened = contentKey;
+        using var reader = await EnvelopeRangeReader.OpenAsync(source, opened, EnvelopePayloadKind.MimeBase64, prefix);
+        Assert.Equal("video/mp4", reader.MimeContentType);
+
+        await AssertReadsExactlyAsync(reader, payload);
+    }
+
+    [Theory]
+    [InlineData("test-rsa", 0)]
+    [InlineData("test-rsa", 17)]
+    [InlineData("test-rsa", 100_000)]
+    [InlineData("test-ec", 100_000)]
+    public async Task A_strict_service_shaped_smime_envelope_is_read_by_ranges(string certificate, int length)
+    {
+        var payload = Payload(length);
+        using var cert = Certificate(certificate);
+        var cms = EnvelopeSealer.SealTo(RawBodyMimePart(payload), [cert]);
+        var source = new MemorySource(SmimeMessage(cms));
+        var prepared = await PreparedAsync(source);
+        using var key = new CertificateEnvelopeKey(cert);
+        Assert.True(prepared.IsSmime);
+        Assert.NotNull(EnvelopeHeader.TryParse(prepared.Prefix, prepared.Cms.Length));
+        using var opened = EnvelopeOpener.OpenContentKey(prepared.Prefix, key);
+        using var reader = await EnvelopeRangeReader.OpenAsync(
+            prepared.Cms, opened, EnvelopePayloadKind.MimeBase64, prepared.Prefix);
+        Assert.Equal("video/mp4", reader.MimeContentType);
+
+        await AssertReadsExactlyAsync(reader, payload);
+    }
+
+    [Theory]
+    [InlineData("test-rsa", 100_000)]
+    [InlineData("test-ec", 100_000)]
+    public async Task A_strict_local_shaped_smime_envelope_with_base64_mime_is_read_by_ranges(string certificate, int length)
+    {
+        var payload = Payload(length);
+        using var cert = Certificate(certificate);
+        var cms = EnvelopeSealer.SealTo(MimePart(payload, "\r\n", 76), [cert]);
+        var source = new MemorySource(SmimeMessage(cms));
+        var prepared = await PreparedAsync(source);
+        using var key = new CertificateEnvelopeKey(cert);
+        using var opened = EnvelopeOpener.OpenContentKey(prepared.Prefix, key);
+        using var reader = await EnvelopeRangeReader.OpenAsync(
+            prepared.Cms, opened, EnvelopePayloadKind.MimeBase64, prepared.Prefix);
+        Assert.Equal("video/mp4", reader.MimeContentType);
+
+        await AssertReadsExactlyAsync(reader, payload);
+    }
+
+    [Theory]
+    [InlineData("\n", 76, true, false)]
+    [InlineData("\r\n", 76, true, true)]
+    [InlineData("\n", 64, false, false)]
+    [InlineData("\r\n", 64, false, true)]
+    public async Task The_smime_outer_line_layout_is_read_from_the_content(
+        string newline, int lineLength, bool trailingNewline, bool foldedContentType)
+    {
+        var payload = Payload(5000);
+        using var cert = Certificate("test-rsa");
+        var cms = EnvelopeSealer.SealTo(RawBodyMimePart(payload, newline), [cert]);
+        var source = new MemorySource(SmimeMessage(cms, newline, lineLength, trailingNewline, foldedContentType));
+        var prepared = await PreparedAsync(source);
+        using var key = new CertificateEnvelopeKey(cert);
+        using var opened = EnvelopeOpener.OpenContentKey(prepared.Prefix, key);
+        using var reader = await EnvelopeRangeReader.OpenAsync(
+            prepared.Cms, opened, EnvelopePayloadKind.MimeBase64, prepared.Prefix);
+
+        await AssertReadsExactlyAsync(reader, payload);
+    }
+
+    [Fact]
+    public async Task A_small_range_of_a_large_smime_envelope_fetches_only_a_slice()
+    {
+        var payload = Payload(512 * 1024);
+        using var cert = Certificate("test-rsa");
+        var cms = EnvelopeSealer.SealTo(RawBodyMimePart(payload), [cert]);
+        var smime = SmimeMessage(cms);
+        var source = new MemorySource(smime);
+        var prepared = await PreparedAsync(source);
+        using var key = new CertificateEnvelopeKey(cert);
+        using var opened = EnvelopeOpener.OpenContentKey(prepared.Prefix, key);
+        using var reader = await EnvelopeRangeReader.OpenAsync(
+            prepared.Cms, opened, EnvelopePayloadKind.MimeBase64, prepared.Prefix);
+
+        var actual = await reader.ReadAsync(200_000, 4096);
+
+        Assert.Equal(payload.AsSpan(200_000, 4096).ToArray(), actual);
+        Assert.True(source.Fetched < smime.LongLength / 2, $"fetched {source.Fetched} of {smime.LongLength} bytes");
+        Assert.True(source.Fetched < 250_000, $"fetched {source.Fetched} bytes for a 4 KiB range");
+    }
+
+    [Fact]
+    public async Task A_bare_cms_envelope_is_prepared_as_itself()
+    {
+        using var cert = Certificate("test-rsa");
+        var envelope = EnvelopeSealer.SealTo(Payload(1000), [cert]);
+        var source = new MemorySource(envelope);
+
+        var prepared = await PreparedAsync(source);
+
+        Assert.False(prepared.IsSmime);
+        Assert.Same(source, prepared.Cms);
+        Assert.Equal(envelope.AsSpan(0, Math.Min(envelope.Length, EnvelopeHeader.PrefixBytes)).ToArray(), prepared.Prefix);
+    }
+
+    [Fact]
+    public async Task A_non_base64_smime_body_declines_range_preparation()
+    {
+        using var cert = Certificate("test-rsa");
+        var cms = EnvelopeSealer.SealTo(Payload(100), [cert]);
+        var message = Encoding.ASCII.GetBytes(
+            "Content-Type: application/pkcs7-mime; smime-type=enveloped-data\r\n" +
+            "Content-Transfer-Encoding: 8bit\r\n\r\n" + Encoding.Latin1.GetString(cms));
+
+        await Assert.ThrowsAsync<EnvelopeRangeUnsupportedException>(() =>
+            EnvelopeRangeSource.PrepareAsync(new MemorySource(message)));
+    }
+
+    private static async Task<EnvelopeRangeSource> PreparedAsync(MemorySource source) =>
+        await EnvelopeRangeSource.PrepareAsync(source);
 
     private sealed class MemorySource(byte[] content) : IRandomAccessSource
     {
