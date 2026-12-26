@@ -151,11 +151,5 @@ public sealed class MessengerScreens(
 
     /// <summary>Shows a refusal or a failure in words a person can act on; a stale edit says so plainly.</summary>
     internal static Task ShowAsync(Page page, Exception exception) =>
-        page.DisplayAlertAsync(ViewText.Get("Failed"), exception switch
-        {
-            MessengerApiException { Code: "ETAG_MISMATCH" } => ViewText.Get("ChangedElsewhere"),
-            MessengerApiException { Code: "MESSENGER_LAST_ADMIN" } => ViewText.Get("LastAdmin"),
-            MessengerApiException refusal => refusal.Message,
-            _ => exception.Message,
-        }, ViewText.Get("OK"));
+        page.DisplayAlertAsync(ViewText.Get("Failed"), RefusalWording.Wording(exception), ViewText.Get("OK"));
 }

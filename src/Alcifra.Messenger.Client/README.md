@@ -8,6 +8,9 @@ The client side of the Alcifra Messenger, free of any user interface:
   elliptic-curve key agreement).
 - `KeyRing` holds the opened keys of a session, in memory only.
 - `IConversationKeyOpener` is what the app supplies: opening its member's sealed copy with the hardware key.
+  `ConversationKeyPolicy` holds the host-independent opener policy once (candidate order with an advisory recipient
+  list, and when a key may be asked for its PIN); `ConversationKeyWording` and `RefusalWording` hold the shared
+  refusal sentences.
 - `MessengerApi` reaches the server by hypermedia: it knows only the archive's root (`/api`) and follows the links the
   server advertises. The app supplies its signed-in `HttpClient`; presigned file transfers use a separate client that
   never carries the archive's token. A refusal arrives as `MessengerApiException` with the server's code
