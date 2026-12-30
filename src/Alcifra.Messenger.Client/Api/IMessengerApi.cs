@@ -52,6 +52,10 @@ public interface IMessengerApi
     Task PublishEpochAsync(Conversation conversation, IReadOnlyList<WrappedKey> keys, CancellationToken cancellationToken = default) =>
         throw NotOffered();
 
+    /// <summary>Replaces the caller's own wrapped copies of epoch keys (a new certificate re-wraps them).</summary>
+    Task ReplaceOwnKeysAsync(Conversation conversation, IReadOnlyList<EpochKey> keys, CancellationToken cancellationToken = default) =>
+        throw NotOffered();
+
     /// <summary>An administrator makes a member an administrator.</summary>
     Task MakeAdminAsync(Member member, CancellationToken cancellationToken = default) => throw NotOffered();
 

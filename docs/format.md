@@ -15,6 +15,11 @@ alter or forge one without a member's key.
   - elliptic-curve certificates: key agreement (ECDH, the SHA-256 X9.63 KDF, AES-256 key wrap per RFC 3394), with a
     fresh originator key per recipient on that recipient's curve;
   - content encryption AES-256-CBC, the content being the 32-byte key.
+- **A member who enrols a new certificate re-wraps their own copies.** Opening a message with a still-working old key
+  lets the client compare the stored copy's recipients with their current certificates; when they differ, the client
+  re-wraps the opened epoch key to all current certificates and replaces only its own copy (`PUT
+  /conversations/{id}/keys`, the conversation's `keys` rel). The conversation key does not change, and no other
+  member's copy is touched. File attachments are separate envelopes addressed at send time and are not re-wrapped.
 
 ## Messages
 

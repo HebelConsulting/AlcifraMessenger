@@ -188,6 +188,12 @@ public sealed class PublishEpochRequest
     public List<KeyRequest> Keys { get; set; } = [];
 }
 
+public sealed class ReplaceKeysRequest
+{
+    /// <summary>The caller's own re-wrapped copies, one per epoch they hold a key for.</summary>
+    public List<EpochKeyResource> Keys { get; set; } = [];
+}
+
 public sealed class SendRequest
 {
     /// <summary>The id the client bound into the ciphertext's associated data.</summary>

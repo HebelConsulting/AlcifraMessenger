@@ -283,4 +283,24 @@ public sealed class ConversationTests : IDisposable
 
         await Assert.ThrowsAsync<ModuleApiException>(() => _messages.SendAsync(team, Guid.NewGuid(), 1, [1], null, [foreign], default));
     }
+
+    [Fact]
+    public async Task A_member_re_wraps_only_their_own_epoch_keys_after_a_certificate_change()
+    {
+        As(_anna);
+        var id = await _conversations.CreateGroupAsync("Team", [new WrappedKey(_anna, [1]), new WrappedKey(_tom, [2])], default);
+        await _conversations.ReplaceOwnKeysAsync(id, [(1, [9, 9])], default);
+
+        Assert.Equal([9, 9], (await _conversations.ViewAsync(id, default))!.MyKey);
+        As(_tom);
+        Assert.Equal([2], (await _conversations.ViewAsync(id, default))!.MyKey);
+
+        As(_eve);   // nobody outside the conversation
+        await Assert.ThrowsAsync<ModuleApiException>(() => _conversations.ReplaceOwnKeysAsync(id, [(1, [1])], default));
+
+        As(_anna);
+        await Assert.ThrowsAsync<ModuleApiException>(() => _conversations.ReplaceOwnKeysAsync(id, [(2, [1])], default));   // no key of hers
+        await Assert.ThrowsAsync<ModuleApiException>(() => _conversations.ReplaceOwnKeysAsync(id, [(1, [])], default));    // empty envelope
+        await Assert.ThrowsAsync<ModuleApiException>(() => _conversations.ReplaceOwnKeysAsync(id, [(1, [1]), (1, [2])], default));
+    }
 }

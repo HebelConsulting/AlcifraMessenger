@@ -95,6 +95,10 @@ public sealed class MessengerApi(HttpClient http, HttpClient? storage = null) : 
     public Task PublishEpochAsync(Conversation conversation, IReadOnlyList<WrappedKey> keys, CancellationToken cancellationToken = default) =>
         SendAsync(Follow(conversation, "publish-epoch"), new { keys = Keys(keys) }, cancellationToken);
 
+    /// <summary>Replaces the caller's own wrapped copies of epoch keys, after enrolling a new certificate.</summary>
+    public Task ReplaceOwnKeysAsync(Conversation conversation, IReadOnlyList<EpochKey> keys, CancellationToken cancellationToken = default) =>
+        SendAsync(Follow(conversation, "keys"), new { keys = keys.Select(k => new { epoch = k.Epoch, key = k.Key }) }, cancellationToken);
+
     /// <summary>An administrator makes a member an administrator.</summary>
     public Task MakeAdminAsync(Member member, CancellationToken cancellationToken = default) =>
         SendAsync(Follow(member, "make-admin"), body: null, cancellationToken);
