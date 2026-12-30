@@ -111,6 +111,14 @@ public sealed class ConversationsController(
         return NoContent();
     }
 
+    /// <summary>Replaces the caller's own wrapped copies of epoch keys — a new certificate re-wraps keys already opened.</summary>
+    [HttpPut("{id:guid}/keys")]
+    public async Task<IActionResult> ReplaceKeys(Guid id, [FromBody] ReplaceKeysRequest request, CancellationToken cancellationToken)
+    {
+        await conversations.ReplaceOwnKeysAsync(id, [.. request.Keys.Select(k => (k.Epoch, k.Key))], cancellationToken);
+        return NoContent();
+    }
+
     /// <summary>One conversation of a backup (core #1813): created as read-only history, or joined when another member restored it.</summary>
     [HttpPost("restores")]
     public async Task<ActionResult<ConversationResource>> Restore([FromBody] RestoreRequest request, CancellationToken cancellationToken)
@@ -287,6 +295,8 @@ public sealed class ConversationsController(
                 new Link("self", self, "GET"),
                 new Link("messages", $"{self}/messages", "GET"),
                 new Link("receipt", $"{self}/receipt", "PUT"),
+                // The caller's own wrapped copies, replaced when their certificates changed (a re-wrap, not a new key).
+                new Link("keys", $"{self}/keys", "PUT"),
                 // A restore files a backup's files here too, before importing the messages that carry them.
                 .. view.HasLeft ? Array.Empty<Link>() : [new Link("upload-file", $"{self}/files", "POST")],
                 // "Is typing" (#26), where the caller's indicator is on: they say when they type, and are told when others

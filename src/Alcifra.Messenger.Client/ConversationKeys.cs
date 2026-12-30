@@ -39,6 +39,13 @@ public static class ConversationKeys
     /// </summary>
     public static byte[] SealTo(byte[] key, IReadOnlyList<X509Certificate2> certificates) =>
         Alcifra.Keys.Envelopes.EnvelopeSealer.SealTo(key, certificates);
+
+    /// <summary>
+    /// Whether the wrapped copy names exactly <paramref name="certificates"/> and nobody else (AlcifraMessenger #70):
+    /// a member who has since enrolled a new certificate needs the already-opened epoch key re-wrapped to all of them.
+    /// </summary>
+    public static bool WrapsExactly(byte[] wrappedKey, IReadOnlyList<X509Certificate2> certificates) =>
+        KeyEnvelopeRecipients.AddressesExactly(wrappedKey, certificates);
 }
 
 /// <summary>

@@ -5,7 +5,9 @@ The client side of the Alcifra Messenger, free of any user interface:
 - `MessageFormat` seals and opens a message with its conversation's key (AES-256-GCM, with the conversation, epoch,
   message id and sender bound as associated data).
 - `ConversationKeys` makes a conversation key and seals it to every certificate of a member (CMS: RSA key transport or
-  elliptic-curve key agreement).
+  elliptic-curve key agreement), and tells whether a wrapped copy addresses exactly the member's current certificates.
+  When a member opens a conversation with an old key after enrolling a new certificate, `ChatSession` re-wraps that
+  member's own epoch-key copies to all current certificates automatically (#70).
 - `KeyRing` holds the opened keys of a session, in memory only.
 - `IConversationKeyOpener` is what the app supplies: opening its member's sealed copy with the hardware key.
   `ConversationKeyPolicy` holds the host-independent opener policy once (candidate order with an advisory recipient

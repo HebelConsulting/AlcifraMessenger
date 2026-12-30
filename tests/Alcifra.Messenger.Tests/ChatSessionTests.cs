@@ -96,6 +96,47 @@ public sealed class ChatSessionTests : IAsyncDisposable
         Assert.Equal(photo, await toms.OpenFileAsync(opened.Message));   // sealed to Tom's certificate, opened with his key
     }
 
+    // AlcifraMessenger #70: a member who opens a conversation with a still-working old key after enrolling a second
+    // certificate gets the opened epoch key re-wrapped to both — stored once, automatically, without touching the other
+    // member's copy or rewriting a copy that already addresses the current certificates.
+    [Fact]
+    public async Task A_member_who_enrols_a_second_certificate_gets_the_opened_epoch_key_rewrapped_automatically()
+    {
+        var (anna, tom) = (Person("Anna"), Person("Tom"));
+        await _rig.StartAsync();
+        _rig.Caller.UserId = anna;
+        await _rig.Api.DiscoverAsync();
+        var annas = SessionOf(anna);
+        var chat = await annas.StartDirectAsync(await _rig.Api.ConversationsAsync(), Assert.Single((await _rig.Api.PeopleAsync("tom")).Items));
+        var (page, _) = await annas.MessagesAsync(chat);
+        await annas.SendAsync(chat, page, "Before the new card");
+
+        // Already addressed to her current certificate: opening writes nothing.
+        var before = (await _rig.Api.RefreshAsync(chat)).MyKey;
+        var forAnna = await AsAsync(anna, chat);
+        var (_, messages) = await annas.MessagesAsync(forAnna);
+        Assert.Equal("Before the new card", (await annas.OpenAsync(forAnna, Assert.Single(messages))).Text);
+        Assert.Equal(before, (await _rig.Api.RefreshAsync(forAnna)).MyKey);
+
+        // A second certificate is enrolled for her; opening with the old card re-wraps her copy to both certificates.
+        using var rsa = RSA.Create(2048);
+        var request = new CertificateRequest("CN=Anna second", rsa, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+        using var raw = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(1));
+        _rig.Archive.Certificates[anna].Add(raw.ExportCertificatePem());
+        using var second = X509CertificateLoader.LoadPkcs12(raw.Export(X509ContentType.Pfx), null);
+
+        var refreshed = await AsAsync(anna, chat);
+        Assert.Equal("Before the new card", (await annas.OpenAsync(refreshed, Assert.Single(messages))).Text);
+        var stored = (await _rig.Api.RefreshAsync(refreshed)).MyKey;
+        Assert.NotEqual(before, stored);
+
+        // The new certificate opens the same history; the old one still does (both are current certificates).
+        var withNew = new ChatSession(_rig.Api, new PrivateKeyOpener(second), anna, _people[anna].Email);
+        var freshForNew = await AsAsync(anna, chat);
+        Assert.Equal("Before the new card", (await withNew.OpenAsync(freshForNew, Assert.Single(messages))).Text);
+        Assert.Equal("Before the new card", (await annas.OpenAsync(freshForNew, Assert.Single(messages))).Text);
+    }
+
     // The sender is a member too: a file is sealed to EVERY member's certificates, the sender's own included, so the
     // bubble they see in the conversation opens again on their side. Found missing on the phone (Mobile #461 walk,
     // 2026-12-11): the file the phone itself sent was sealed to the counterpart only, and the sender could not reopen it.

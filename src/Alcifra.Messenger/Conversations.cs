@@ -476,6 +476,53 @@ public sealed class Conversations(MessengerReadModelContext db, IModuleArchiveFa
         }
     }
 
+    /// <summary>
+    /// Replaces the caller's own wrapped copy of one or more epoch keys (AlcifraMessenger #70): after enrolling a new
+    /// certificate, a member re-wraps the keys already opened to all of their current certificates. Only the caller's own
+    /// rows are written, and only epochs they hold a key for; the conversation key itself does not change.
+    /// </summary>
+    public async Task ReplaceOwnKeysAsync(Guid conversationId, IReadOnlyList<(int Epoch, byte[] Key)> keys, CancellationToken cancellationToken)
+    {
+        var me = Me;
+        if (keys.Count == 0)
+        {
+            throw MessengerErrors.Invalid("At least one epoch key is required.");
+        }
+
+        foreach (var (epoch, key) in keys)
+        {
+            if (key.Length == 0)
+            {
+                throw MessengerErrors.Invalid($"The wrapped key for epoch {epoch} is empty.");
+            }
+        }
+
+        var rows = await db.EpochKeys.Where(k => k.ConversationId == conversationId && k.UserId == me)
+            .ToDictionaryAsync(k => k.Epoch, cancellationToken);
+        if (rows.Count == 0)
+        {
+            throw MessengerErrors.NotAMember();
+        }
+
+        var seen = new HashSet<int>();
+        foreach (var (epoch, key) in keys)
+        {
+            if (!seen.Add(epoch))
+            {
+                throw MessengerErrors.Invalid($"Epoch {epoch} appears more than once.");
+            }
+
+            if (!rows.TryGetValue(epoch, out var row))
+            {
+                throw MessengerErrors.Invalid($"There is no key of yours for epoch {epoch} in this conversation.");
+            }
+
+            row.WrappedKey = key;
+        }
+
+        await db.SaveChangesAsync(cancellationToken);
+    }
+
     /// <summary>The signed-in caller's name and e-mail.</summary>
     public Task<ModuleCallerIdentity?> IdentityAsync(CancellationToken cancellationToken) => caller.GetIdentityAsync(cancellationToken);
 

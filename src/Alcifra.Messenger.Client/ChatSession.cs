@@ -69,8 +69,20 @@ public sealed class ChatSession(IMessengerApi api, IConversationKeyOpener opener
     /// <summary>The API this session talks to (live or archive-backed, #2646).</summary>
     public IMessengerApi Api => api;
 
+    // Checked once per (conversation object, epoch): a refreshed Conversation (a new object) is checked again, so a
+    // certificate enrolled while the session stays open is noticed on the next conversation load.
+    private System.Runtime.CompilerServices.ConditionalWeakTable<Conversation, HashSet<int>> _rewrapChecked = new();
+    private readonly object _rewrapGate = new();
+
     /// <summary>Forgets every opened key: the app locked, the key left, or the app left the screen.</summary>
-    public void Lock() => Keys.Clear();
+    public void Lock()
+    {
+        Keys.Clear();
+        lock (_rewrapGate)
+        {
+            _rewrapChecked = new();
+        }
+    }
 
     /// <summary>Every message of <paramref name="conversation"/> the caller can see, oldest first.</summary>
     public async Task<(MessagePage First, IReadOnlyList<Message> Messages)> MessagesAsync(Conversation conversation, CancellationToken cancellationToken = default)
@@ -111,6 +123,7 @@ public sealed class ChatSession(IMessengerApi api, IConversationKeyOpener opener
         }
 
         var key = await Keys.KeyAsync(conversation.Id, message.Epoch, mine.Key, cancellationToken);
+        await RewrapKeyIfStaleAsync(conversation, message.Epoch, mine, key, cancellationToken);
         try
         {
             var body = MessageFormat.Open(key, Context(conversation, message.Epoch, message.Id, message.SenderUserId), message.Ciphertext);
@@ -393,6 +406,54 @@ public sealed class ChatSession(IMessengerApi api, IConversationKeyOpener opener
             }
 
             return await write(current);
+        }
+    }
+
+    // AlcifraMessenger #70: a member who enrolled a new certificate can still open an old epoch key with the old one.
+    // Once that key is open here, re-wrap the stored copy to all of the caller's current certificates so the new
+    // certificate opens the same history; best effort, once per epoch per unlocked session, never blocking the read.
+    private async Task RewrapKeyIfStaleAsync(Conversation conversation, int epoch, EpochKey mine, byte[] key, CancellationToken cancellationToken)
+    {
+        if (!conversation.Offers("keys"))
+        {
+            return;
+        }
+
+        lock (_rewrapGate)
+        {
+            if (!_rewrapChecked.GetOrCreateValue(conversation).Add(epoch))
+            {
+                return;
+            }
+        }
+
+        try
+        {
+            var certificates = await CertificatesOfAsync(await MyselfAsync(cancellationToken), cancellationToken);
+            try
+            {
+                if (ConversationKeys.WrapsExactly(mine.Key, certificates))
+                {
+                    return;
+                }
+
+                var fresh = ConversationKeys.SealTo(key, certificates);
+                await api.ReplaceOwnKeysAsync(conversation, [new EpochKey { Epoch = epoch, Key = fresh }], cancellationToken);
+                mine.Key = fresh;
+                if (epoch == conversation.Epoch)
+                {
+                    conversation.MyKey = fresh;
+                }
+            }
+            finally
+            {
+                certificates.ForEach(c => c.Dispose());
+            }
+        }
+        catch (Exception e) when (e is MessengerApiException or HttpRequestException or CryptographicException or InvalidOperationException or ArgumentException)
+        {
+            // A failed re-wrap leaves the old wrapped copy working; the next session tries again.
+            _ = e;
         }
     }
 

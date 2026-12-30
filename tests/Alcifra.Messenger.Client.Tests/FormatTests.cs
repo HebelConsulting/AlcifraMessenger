@@ -78,6 +78,19 @@ public sealed class FormatTests
     }
 
     [Fact]
+    public void A_wrapped_copy_addresses_exactly_the_certificates_it_was_sealed_to()
+    {
+        using var rsa = Rsa();
+        using var ec = Ec();
+        using var later = Rsa();
+        var wrapped = ConversationKeys.SealTo(ConversationKeys.NewKey(), [rsa.Certificate, ec.Certificate]);
+
+        Assert.True(ConversationKeys.WrapsExactly(wrapped, [rsa.Certificate, ec.Certificate]));
+        Assert.False(ConversationKeys.WrapsExactly(wrapped, [rsa.Certificate]));
+        Assert.False(ConversationKeys.WrapsExactly(wrapped, [rsa.Certificate, ec.Certificate, later.Certificate]));
+    }
+
+    [Fact]
     public async Task The_key_ring_opens_each_key_once_and_forgets_on_clear()
     {
         var opener = new CountingOpener();

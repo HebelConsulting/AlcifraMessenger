@@ -35,7 +35,8 @@ public sealed class KeyEpoch
 
 /// <summary>
 /// One member's copy of an epoch's conversation key: a CMS envelope addressed to all of that member's certificates.
-/// Append-only; a joiner gets keys from the epoch they joined in, never earlier ones.
+/// Append-only, except that the member may replace their own copy by a re-wrap after enrolling a new certificate
+/// (AlcifraMessenger #70); a joiner gets keys from the epoch they joined in, never earlier ones.
 /// </summary>
 public sealed class EpochKey
 {
